@@ -1150,7 +1150,7 @@ body[data-real="true"] .demo-tip{display:none}
    收起时只有一行，展开才铺开；卡片自身滚动，不把对话区顶走。 */
 .io{
   margin-top:6px;border:1px solid var(--line-strong);border-radius:12px;
-  background:var(--bg-code);overflow:hidden;
+  background:var(--bg-code);overflow:hidden;position:relative;
 }
 .io-sec{display:flex;gap:12px;padding:9px 12px;max-height:220px;overflow:auto}
 /* 两段之间的全宽发丝线。用独立元素而不是 `.io-sec + .io-sec` 的 border-top：
@@ -1173,33 +1173,72 @@ body[data-real="true"] .demo-tip{display:none}
    `.io-sec` 上：`.snippet` 自己带 overflow-x:auto（按 CSS 规则 overflow-y
    会一起变成 auto），它会成为「不会滚的滚动容器」，sticky 在里面等于失效。
    align-self:flex-start 让 .snippet 保持内容高度 —— 被 stretch 到卡高的话，
-   它的盒子始终贴着可视区底部，`.more` 的 sticky 就变成永久钉在卡底了。 */
+   它的盒子始终贴着可视区底部，`.more` 的 sticky 就变成永久钉在卡底了。
+   盒宽仍取 flex 分配值（下面的 `.ln` 才是跟随内容宽的那个）：若把 max-content
+   给 `.snippet` 自己，它会把后面的复制按钮一起推到 954px 处、滚出视口
+   （实测 .io-copy 1026,147）。 */
 .io .snippet{
   flex:1;min-width:0;padding:0;background:none;border-radius:0;
   overflow:visible;align-self:flex-start;
 }
-.io .snippet .ln{padding:0}
+/* 行盒子跟随**内容宽**，红绿条才铺得满：pre 模式下 diff 行实测 954px，而段只
+   分配 511px —— 不给就是行背景只铺 511px、后面 443px 的文字裸在底色外，
+   红条中途断掉（用户截图里的样子）。这也对应 dsh 的做法（`DiffBlock.module.css`
+   的 `.body{grid-template-columns:minmax(max-content,1fr)}`，列宽至少 max-content）。
+   横滚仍由 `.io-sec` 承担（它才是滚动容器）。 */
+.io .snippet .ln{width:max-content;min-width:100%;padding:0}
+/* 换行开关，口径照 dsh 的 `DiffBlock`（`ui-primitives/src/DiffBlock.module.css`）：
+   默认 `white-space:pre` + 横滚，保住行结构与缩进；`.block[data-code-wrap="true"]`
+   才切到 `pre-wrap` + `overflow-wrap:anywhere`。开关在卡片右侧（`.io-wrap`），
+   默认关 —— 与 VSCode 编辑器 wordWrap 默认关、以及本文件里 markdown 代码块
+   `.code[data-wrap]` 的口径一致。
+   为什么当初想默认开：248px 侧边栏里一行 74~82 字符的 diff 要拖到右端才看得出
+   增删差别（实测内容宽 1331px / 可视 341px）。代价是折行后缩进视觉上丢失，
+   读 JSON/代码时容易看错层级 —— dsh 选了不折行，这里跟它一致，需要的人点一次。
+   `.tx` 要 min-width:0 + overflow-wrap:anywhere：只给 pre-wrap 时它的
+   min-content 仍是那一整条不可断的长路径，照样溢出（实测 .tx 宽 1299px
+   > .ln 宽 341px，行底色被截断成半截）。
+   还必须给 flex:1：`overflow-wrap:anywhere` 会把 min-content 压到「一个字符」，
+   而 `.tx` 的 `flex:0 1 auto` 允许收缩，于是 249px 里它被压成 36px 宽、
+   长行逐字竖排成 410px 高（实测）。flex:1 让它吃掉 .no 之外的全部宽度。 */
+.io[data-wrap="true"] .snippet .ln{white-space:pre-wrap;width:auto;min-width:0}
+.io[data-wrap="true"] .snippet .ln .tx{flex:1;min-width:0;overflow-wrap:anywhere}
 .io .snippet .foot{padding-left:0;padding-right:0}
-/* 工具卡片右上角的复制按钮。哪些工具给，见 JS 的 IO_COPY_TOOLS：
-   口径跟 dsh 一致（只有 Read / 命令 / diff / 搜索 这四类卡片带复制控件），
+/* 工具卡片里的「换行」与「复制」按钮。哪些工具给复制，见 JS 的 IO_COPY_TOOLS：
+   口径跟 dsh 一致（只有 Read / 命令 / diff / 搜索 这四类卡片带控件），
    其余工具（WebSearch / MCP / Serial / 未知工具）不给 —— 每行两个按钮
-   反而看不出哪个值得点。按钮默认透明，hover 或键盘聚焦才显形。 */
-.io-copy{
+   反而看不出哪个值得点。
+   位置：**都在段内的 flex 流里**，不做绝对定位。绝对定位踩过两次：
+     ① 挂到 `.io` 卡片右上时正好落在 IN 段的复制按钮上，两个按钮完全重叠
+        （实测 .io-wrap 585,107 / IN 段 .io-copy 583,108）；
+     ② 段内是滚动区，绝对定位的元素会被溢出的正文压住。
+   放在 IN 段（不是 OUT 段）的理由：它管整张卡片的 OUT 段折行，而 OUT 段
+   是正文最宝贵的一段 —— 按钮放进去会实占 34px + 12px gap，249px 面板里
+   折行后每行只放得下 15 个字（实测 .ln 68px）。IN 段本来就 pre-wrap，
+   挤窄只是多折一行，代价小得多。 */
+.io-copy,.io-wrap{
   flex:none;align-self:flex-start;font:inherit;font-family:var(--font);
   font-size:10px;color:var(--fg-faint);border:1px solid transparent;
-  border-radius:3px;padding:0 6px;line-height:16px;cursor:pointer;opacity:0;
-  transition:opacity .12s;
+  border-radius:3px;padding:0 6px;line-height:16px;cursor:pointer;
+  transition:color .12s,border-color .12s;
 }
-.io:hover .io-copy,.io-copy:focus-visible{opacity:1}
-.io-copy:hover{color:var(--fg);border-color:var(--line)}
-.io-copy[data-done="true"]{color:var(--ok);opacity:1}
+.io-copy{opacity:0}
+.io:hover .io-copy,.io-copy:focus-visible,.io-copy[data-done="true"]{opacity:1}
+:is(.io-copy,.io-wrap):hover{color:var(--fg);border-color:var(--line)}
+.io-copy[data-done="true"]{color:var(--ok)}
+/* 「换行」常显（对照 dsh 的 CodeToolbar：图标按钮一直可见，不是 hover 才出）：
+   藏起来用户就发现不了这个开关，「看不见差异」就无解了。
+   打开时用强调色 —— 它是状态，得一眼看出当前是折行还是不折行。 */
+.io-wrap[data-on="true"]{color:var(--accent);border-color:var(--line-strong)}
 .snippet .ln{display:flex;padding:0 12px;white-space:pre}
 /* 行号在横向滚动时不能跟着滚走。
    diff 的每行最长 74~82 个字符，而 249px 面板一屏只放得下约 31 个字符，
    横滚是必然动作（实测内容宽 599px / 可视 212px）。行号原来跟着内容一起滚，
    拖到右端时整列行号跑出视口（x 从 41 → −79），看完不知道这是第几行。
    sticky 把行号钉在左缘：它仍占原来的 32px 位置，滚动时不被带走。
-   背景必须补上，否则后面滚过来的代码会盖着行号透出来。 */
+   背景必须补上，否则后面滚过来的代码会盖着行号透出来。
+   注：换行开关打开后（`.io[data-wrap="true"]`）卡片内不再横滚，这条 sticky
+   只剩兜底意义；32px 占位与背景色仍在用。 */
 .snippet .ln .no{
   flex:none;width:32px;color:var(--fg-faint);text-align:right;
   padding-right:14px;user-select:none;
@@ -7539,6 +7578,17 @@ body[data-run="true"] #goalRounds{opacity:.45}
         }
         return;
       }
+      // 工具卡片的「换行」：切 `.io` 上的 data-wrap，正文由 CSS 决定 pre / pre-wrap。
+      // 记进 wrapPref（与 markdown 代码块共用），后续卡片与重渲染都按它来。
+      var ioWrap = e.target.closest('.io-wrap');
+      if (ioWrap) {
+        var ioEl = ioWrap.closest('.io');
+        var wOn = ioEl.getAttribute('data-wrap') === 'true';
+        ioEl.setAttribute('data-wrap', wOn ? 'false' : 'true');
+        ioWrap.setAttribute('data-on', wOn ? 'false' : 'true');
+        wrapPref = !wOn;
+        return;
+      }
       // 工具卡片里的「复制」：复制**它所在那一段**的正文（IN 取 `.io-tx`，
       // OUT 取 `.snippet` 的逐行正文，diff 行带 `+ `/`- ` 前缀）。
       // 两段共用这一套状态机 —— 只为 OUT 另写一份的话，「复制 → 已复制 →
@@ -11436,11 +11486,21 @@ body[data-run="true"] #goalRounds{opacity:.45}
 
   function toolCardHtml(inText, out, copyable){
     var copyBtn = copyable ? '<button class="io-copy" type="button">复制</button>' : '';
+    /* 换行开关：只在有 OUT 段时给（只有 IN 段时 `.io-tx` 本来就折行）。
+       状态挂在 `.io` 的 `data-wrap` 上，初值取全局偏好 `wrapPref` —— 与 markdown
+       代码块的 `.code-wrap` 共用同一个偏好，用户在 249px 里点过一次，
+       后续卡片与重渲染都按它来（卡片会被 finishTool 整段重渲染 2~3 次，
+       状态只存 DOM 会丢）。
+       放在 **IN 段内**、复制按钮左边（不是卡片层绝对定位，见 CSS 里那段注释）。 */
+    var wrapOn = wrapPref ? 'true' : 'false';
+    var wrapBtn = '<button class="io-wrap" type="button" data-on="' + wrapOn + '">换行</button>';
+    var useWrap = !!(out && out.lines && out.lines.length);
     var inHtml = '';
     if (inText) {
       inHtml = '<div class="io-sec">' +
         '<span class="io-lb">IN</span>' +
         '<span class="io-tx">' + esc(inText) + '</span>' +
+        (useWrap ? wrapBtn : '') +
         copyBtn +
         '</div>';
     }
@@ -11467,18 +11527,22 @@ body[data-run="true"] #goalRounds{opacity:.45}
       }
       outHtml = '<div class="io-sec">' +
         '<span class="io-lb">OUT</span>' +
+        /* 没有 IN 段时（部分工具没有输入）换行按钮没处挂，放 OUT 段开头。
+           有 IN 段时它在 IN 段里 —— 避免占用 OUT 段的正文宽度。 */
+        (useWrap && !inHtml ? wrapBtn : '') +
         '<div class="snippet' + (out.kind === 'diff' ? '' : ' out') + '">' + body +
         (out.foot ? '<div class="foot">' + out.foot + '</div>' : '') +
         '</div>' +
         /* OUT 段也要能复制：用户想贴给同事的是**渲染出来的输出/diff 文本**，
            不是 IN 段里那条命令或 old_string/new_string。按钮本身与 IN 段同一个
            类、同一套状态机（点击处理见 convo 的 click 委托，按所在段取正文）。
-           是否给按钮由 copyable 决定（见 toolHasCopy 的 dsh 口径）。 */
+           是否给按钮由 copyable 决定（见 toolHasCopy 的 dsh 口径）。
+           「换行」不在这里：它管整张卡片，挂在 `.io` 层（见函数开头）。 */
         copyBtn + '</div>';
     }
     if (!inHtml && !outHtml) return { html: '', more: '' };
     return {
-      html: '<div class="io">' + inHtml +
+      html: '<div class="io" data-wrap="' + wrapOn + '">' + inHtml +
         (inHtml && outHtml ? '<div class="io-div"></div>' : '') + outHtml + '</div>',
       more: moreHtml
     };
