@@ -14930,7 +14930,7 @@ body[data-run="true"] #goalRounds{opacity:.45}
    *   `[Wind Effects] …`
    * 只看开头会把它们全吃掉。
    */
-  var RE_INTERNAL_ONLY = /^(?:\[系统提醒\]|\[\]对话历史过长已自动压缩)/;
+  var RE_INTERNAL_ONLY = /^(?:\[系统提醒\]|\[\]对话历史过长已自动压缩|\[独立验证未通过\])/;
 
   function isInternalOnly(text){
     var s = String(text == null ? '' : text);

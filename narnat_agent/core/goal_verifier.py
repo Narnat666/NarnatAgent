@@ -156,6 +156,12 @@ def _build_result(parsed: dict) -> VerifyResult:
             head = "[独立验证未通过]以下要求缺少可核实证据：\n" + \
                    "\n".join(f"- {g}" for g in gaps)
             continue_prompt = f"{head}\n{continue_prompt}" if continue_prompt else head
+        elif not continue_prompt.startswith("[独立验证未通过]"):
+            # 验证器原文已自带缺口、没被补上前缀。为保证返工指令能被历史过滤端
+            # （config/defaults.is_internal_notice）按前缀识别，统一补上
+            # 「[独立验证未通过]」头 —— 它是发给工作 AI 的纠偏指令，不是用户说的话，
+            # 不应出现在界面历史里（与 [系统提醒] 同类）。
+            continue_prompt = "[独立验证未通过] " + continue_prompt
         if "GoalComplete" not in continue_prompt:
             continue_prompt = (continue_prompt.rstrip() +
                                "\n完成后重新提交完成清单并调用 GoalComplete。")

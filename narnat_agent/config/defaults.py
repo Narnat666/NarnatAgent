@@ -115,6 +115,9 @@ INTERNAL_NOTICE_PREFIX = "[系统提醒]"
 INTERNAL_NOTICE_MARKERS = (
     INTERNAL_NOTICE_PREFIX,
     "[]对话历史过长已自动压缩",
+    # 独立验证器打回工作 AI 的返工指令（goal_verifier._build_result 的 fail 分支
+    # 统一以此外前缀开头）。它是给工作 AI 的返工命令，不是用户说的话，不进界面历史。
+    "[独立验证未通过]",
 )
 
 
