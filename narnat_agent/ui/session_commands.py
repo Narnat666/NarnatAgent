@@ -290,6 +290,52 @@ def _cmd_cd(args: str, mgr) -> CommandResult:
     return CommandResult.FAILED if result else CommandResult.HANDLED
 
 
+def known_command(name: str) -> bool:
+    """是否是已注册的命令名（不论当前会话状态是否可用）。"""
+    return name.lower().lstrip("/") in _commands
+
+
+def is_command_or_skill(name: str, mgr) -> bool:
+    """这个「/ 名字」是已注册命令，或能当成技能加载（技能只探测，不注入上下文）。
+
+    供 chat/insert 这类「本轮中途不执行命令」的守卫用：它们只需要判断分类，
+    不能真去加载技能（那会往上下文里塞内容）。
+    """
+    if known_command(name):
+        return True
+    if mgr is None or not name:
+        return False
+    has = getattr(mgr, "has_skill", None)
+    if has is None:
+        return False
+    try:
+        return bool(has(name))
+    except Exception:
+        return False
+
+
+def _load_implicit_skill(name: str, mgr) -> bool:
+    """把「/名称」当成技能名加载（等价 /skill 名称）。没有这个技能返回 False。
+
+    为什么要有这条路：用户输入「/注释内容」这种纯文本时（如 /* 说明 */），
+    把它当命令报「没有这个命令」纯属噪音。命令表里没有 → 按技能名再试一次；
+    技能也没有 → 返回 UNKNOWN，由调用方把原文当普通提问。
+    只取命令名，不带后面的参数：`/docs/api.md 补充说明` 里技能就是 docs/api.md。
+    """
+    if mgr is None or not name:
+        return False
+    try:
+        err = mgr.on_skill(name)
+    except Exception:
+        # 名字里带通配符/换行等非法字符时，底层文件探测可能抛异常。
+        # 这里只关心「能不能当技能加载」，异常一律视为不匹配，不能让命令层崩。
+        return False
+    if err:
+        return False
+    _stdout_write(f"  {CMD_SUCCESS}已加载技能: {CMD_HIGHLIGHT}{name}{R}\n")
+    return True
+
+
 @_register("skill")
 def _cmd_skill(args: str, mgr) -> CommandResult:
     if _require_args(args, "用法: /skill <名称 | 项目目录/文件.md>"):
@@ -390,6 +436,8 @@ def _dispatch_command(cmd: str, args: str, mgr) -> CommandResult:
 
     /clear 始终可用（不依赖会话状态），其余命令校验 available_commands()。
     """
+    # 技能名区分大小写（Linux 上文件系统如此），命令名不区分：先留一份原文
+    raw = cmd.strip().lstrip("/")
     cmd = cmd.lower().lstrip("/")
     if cmd == "clear":
         return _cmd_clear(args, mgr)
@@ -409,6 +457,11 @@ def _dispatch_command(cmd: str, args: str, mgr) -> CommandResult:
         if cmd in _commands:
             _stdout_write(f"  {CMD_ERROR}/{cmd} 在当前状态下不可用{R}\n")
             return CommandResult.FAILED
+        # 不在命令表里 → 按技能名再试一次（/技能名 等价 /skill 技能名）。
+        # 技能也没有就是一段普通文本（如 /* 注释内容 */）：返回 UNKNOWN，
+        # 由调用方当提问发出，不再报「没有这个命令」。
+        if _load_implicit_skill(raw, mgr):
+            return CommandResult.HANDLED
         return CommandResult.UNKNOWN
 
     handler = _commands.get(cmd)

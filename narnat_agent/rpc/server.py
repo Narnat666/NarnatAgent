@@ -747,11 +747,17 @@ class RpcServer:
         text = self._require_str(params, "text", "chat/send", allow_empty=True)
         if not text.strip():
             raise RpcError(-32602, "chat/send: params.text 不能为空")
-        # 以 / 开头的文本是命令，不是对话。客户端本该在发之前分流，但
+        # 以 / 开头的文本先当命令试一次。客户端本该在发之前分流，但
         # 只要漏一处（实测：点「发送」按钮发 /mode）后果就是致命的——
         # 命令被当对话跑完，这一轮不产生 turn/end，_turn_active 永久为 true，
         # 之后所有消息都被 busy 拒绝、点停止也无效果，只能重载窗口。
         # 这里兜底：把命令执行掉并立刻回执，绝不进入轮次。
+        #
+        # 不是命令也不是技能（如 /* 注释内容 */、/usr/local/bin）时**照常当对话发**：
+        # 输错一个斜杠就报「没有这个命令」是噪音，用户要的是把这句话问出去。
+        # 命令的分发里已经把「/开头但不在命令表」的文本按技能名试过了
+        #（见 session_commands._dispatch_command），所以这里 handled=false
+        # 就代表「这是一段普通文本」。
         stripped = text.strip()
         if stripped.startswith("/"):
             head, _, rest = stripped[1:].partition(" ")
@@ -761,20 +767,6 @@ class RpcServer:
                 if result.get("handled"):
                     return {"accepted": False, "handledAsCommand": True,
                             "command": head, "result": result}
-                # 未注册的命令（如 /nosuchcmd）：不能当需求发给模型。
-                # 前端已经拦了一道，但后端必须自己也能拦——不能只有前端守着
-                # （老版本前端、第三方客户端都会漏过来，实测）。
-                # 以斜杠开头的**路径**（/usr/local/bin）仍按对话发，不拦。
-                low = head.lower()
-                looks_like_path = any(ch in low for ch in "/\\.-") or len(low) > 14
-                if not looks_like_path:
-                    return {"accepted": False, "handledAsCommand": True,
-                            "command": head,
-                            "result": {"handled": True, "ok": False, "noop": False,
-                                       "lines": ["没有 /" + head + " 这个命令。"
-                                                 "输入 / 可查看全部命令，"
-                                                 "或换个说法描述你的需求"],
-                                       "stateChanged": []}}
         with self._compact_lock:
             compacting = self._compacting
         if compacting:
@@ -957,8 +949,16 @@ class RpcServer:
         # 插话发生时 AI 正在轮次中途，在轮次内部执行 /compact、/clear 这类
         # 会改写历史的命令，会与正在跑的工具批次交错改上下文——没有任何一处
         # 代码保证这种交错是安全的。用户想执行命令，等这一轮收尾即可。
-        if text.strip().startswith("/"):
-            return {"inserted": False, "reason": "command"}
+        #
+        # 但「/开头但不是命令也不是技能」的文本（如 /* 注释内容 */）就是普通提问，
+        # 插话本来就该照收：否则运行中说一句以斜杠开头的话会被莫名拒掉。
+        stripped = text.strip()
+        if stripped.startswith("/"):
+            from ..ui.session_commands import is_command_or_skill
+            parts = stripped[1:].split(None, 1)
+            head = parts[0] if parts else ""
+            if head and is_command_or_skill(head, self._mgr):
+                return {"inserted": False, "reason": "command"}
         # 不做 busy 拒绝（照 confirm/reply 的写法）：插话本来就只发生在轮次中途，
         # 这里再查 busy 等于永远拒。但必须确认「确实有活跃轮次」——没有活跃轮次
         # 时入队就再没人消费，这句话会永远躺在队列里；前端据此改走 chat/send

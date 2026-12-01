@@ -1697,6 +1697,15 @@ class SessionManager:
             [{"role": "system", "content": self._messages.system_prompt}])
         return ""
 
+    def has_skill(self, name: str) -> bool:
+        """技能是否存在（只探测，不注入上下文）。名字非法/探测失败一律视为不存在。"""
+        try:
+            content, err, path = load_skill(self.narnat_dir, name,
+                                            project_roots=self._project_skill_roots)
+        except Exception:
+            return False
+        return bool(content or path)
+
     def on_skill(self, name: str) -> str:
         content, err, path = load_skill(self.narnat_dir, name,
                                         project_roots=self._project_skill_roots)

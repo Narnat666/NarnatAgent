@@ -7122,6 +7122,15 @@ body[data-run="true"] #goalRounds{opacity:.45}
 
   /* ---------- 输入框键盘：命令补全 + 发送 ---------- */
 
+  /**
+   * 是否是已知命令名（可带前导 /）。
+   * 只用来分流：命令走命令通路，其余以 / 开头的文本按普通提问发。
+   */
+  function isKnownCommand(raw){
+    var n = String(raw || '').replace(/^\//, '').split(/\s+/)[0].toLowerCase();
+    return !!n && COMMANDS.some(function(x){ return x.c.slice(1) === n; });
+  }
+
   /** 把输入框里的内容当命令执行（与 sendChat 对称），执行后清空 */
   function runInputCommand(){
     // 运行中不执行命令：后端此刻 busy，命令要么被拒、要么把这一轮的上下文换掉
@@ -7131,7 +7140,15 @@ body[data-run="true"] #goalRounds{opacity:.45}
     // 并把输入框内容留着 —— 等这一轮结束再按 Enter 即可。
     // 提示刻意不走 sysLine：那条路径会 closeAssistantSegment()，正在流式的
     // 正文会被劈成两个气泡（代价远大于提示本身）。
+    //
+    // 「/ 开头但不是命令」的输入（/* 注释内容 */ 这类）本质是提问：后端会先按
+    // 技能名试一次，没有就当普通对话。它走 sendChat 的排队/插话通路，不能被
+    // 这句「命令需等本轮结束」挡下。
     if (turnRunning()) {
+      if (!isKnownCommand(input.value)) {
+        sendChat(undefined, true);
+        return;
+      }
       flashInsertHint('命令需等本轮结束（正在回答中，这条命令没有执行）');
       return;
     }
@@ -7340,13 +7357,15 @@ body[data-run="true"] #goalRounds{opacity:.45}
     /* 运行中按 Cmd/Ctrl+Enter = 用**相反**的模式提交（对齐 dsh）：
        偏好是排队发送时，这一下就是插话发送；偏好是插话时，这一下就是排队。
        空闲时 Ctrl/Cmd+Enter 不做事（下面的普通 Enter 分支本就排除了修饰键，
-       这里只是不接管它）。 */
+       这里只是不接管它）。
+       「/ 开头但不是命令」的文本同样放行（当提问插进去/排队），只有真命令
+       需要等本轮结束。 */
     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey) {
       if (body.getAttribute('data-run') === 'true') {
         var cv = input.value.trim();
-        if (cv && cv.charAt(0) !== '/' && !(ATCH && ATCH.length)) {
+        if (cv && !isKnownCommand(cv) && !(ATCH && ATCH.length)) {
           e.preventDefault();
-          sendChat(BUSY_SEND === 'steer' ? 'queue' : 'steer');
+          sendChat(BUSY_SEND === 'steer' ? 'queue' : 'steer', true);
         }
       }
       return;
@@ -10280,8 +10299,11 @@ body[data-run="true"] #goalRounds{opacity:.45}
    *        只有 Cmd/Ctrl+Enter 会传它：运行中按它用**相反**的模式提交
    *        （偏好是排队就插话，反之亦然，对齐 dsh 的 Cmd+Enter）。普通发送
    *        不传，按设置里的偏好走。
+   * @param {boolean=} skipCommand 跳过「/ 开头先当命令」的分派。由 runInputCommand
+   *        在运行中代「不是命令的 / 文本」调用——那条路已经确认过它不是命令，
+   *        再分派回去会无限递归。
    */
-  function sendChat(forced){
+  function sendChat(forced, skipCommand){
     var text = input.value.trim();
     /* 允许「只发附件、不打字」——附件本身就是内容，凭什么逼用户再敲个字。
        口径对齐 dsh：`PendingSubmissionBubble` 里
@@ -10300,7 +10322,7 @@ body[data-run="true"] #goalRounds{opacity:.45}
     // 不这样会怎样（实测）：/mode 被当成普通对话发给模型——后端执行了命令，
     // 但这一轮不产生 turn/end，_turn_active 永远停在 true，
     // 之后所有消息都被 busy 拒绝、点停止也没用，只能重载窗口。
-    if (text.charAt(0) === '/') {
+    if (!skipCommand && text.charAt(0) === '/') {
       runInputCommand();
       return;
     }
@@ -10688,17 +10710,9 @@ body[data-run="true"] #goalRounds{opacity:.45}
     var s = String(raw).trim().replace(/^\//, '');
     var parts = s.split(/\s+/);
     var name = (parts[0] || '').toLowerCase();
-    // 打错的命令要当场说清，别当需求发给模型。
-    // 判据：命令名是「纯字母短词」却不认识 → 就是打错了，提示 + 给出可用命令；
-    // 含 / . \ - 等路径特征的（/usr/local/bin、./a.md）仍按对话发——
-    // 用户可能就是想发一个以斜杠开头的路径（这是第 3 轮就定下的行为，别退回去）。
-    var looksLikePath = /[\/\\.\-]/.test(name) || name.length > 14;
-    if (name && !looksLikePath && !COMMANDS.some(function(x){ return x.c.slice(1) === name; })) {
-      sysLine('✗', '没有这个命令：/' + name, '');
-      scrollBottom();
-      rendered('command/result', { command: name, handled: false, unknownCommand: true });
-      return;
-    }
+    // 命令表里没有的「/ 输入」不再在这里拦下：后端会先按技能名试一次
+    //（/工具-禅道 ≡ /skill 工具-禅道），没有匹配技能就由宿主把它当普通对话
+    // 发出去。/* 注释内容 */ 这类文本因此能正常问出去，不再弹「没有这个命令」。
     // /clear 在面板里是纯界面操作：清空对话区显示，会话上下文一律不动。
     // 交给后端会怎样（实测）：终端那条 /clear 只写 ANSI 转义（\033[2J\033[H），
     // RPC 层把它剥掉后 lines 为空，界面于是走兜底分支打一句「✓ 已执行」——
