@@ -6,6 +6,15 @@ const os = require('os');
 const path = require('path');
 const { getHtml } = require('./webview');
 const { RpcClient } = require('./rpc-client');
+/**
+ * 连接池：一个会话一条后端进程（最多 MAX_BG 条）。
+ *
+ * 这里是**唯一**构造 RpcClient 的地方（在 bg-pool.js 里）：单连接时代
+ * startRpc 自己 new 一个，多连接之后每个会话都要一条，两处各 new 一次
+ * 必然出现「池子里没有的那条连接」——它的事件没 sess、状态没人管、
+ * 回收也回收不到。
+ */
+const { BgPool, MAX_BG, FREE_SESSION } = require('./bg-pool');
 const attachStore = require('./attach-store');
 
 /** 对话视图 id（与 package.json contributes.views 一致） */
@@ -82,7 +91,13 @@ const EVENT_METHODS = ['stats', 'error', 'session/list', 'session/saved',
   // 会话级配置快照（插件 / 插件锁定 / 审核模式）：每轮收口时后端推一条。
   // 漏了它 = 用户问完第一句、AI 跑完后插件下拉仍是未锁定外观（点一下才被拒），
   // 而请求与回执全通，看起来像「后端没发通知」——与 insert/ 前缀那次同一个坑。
-  'session/config', 'notice'];
+  'session/config', 'notice',
+  /* 多连接状态（P02 定死的通知类型，P03 按它画会话列表上的状态点）。
+     宿主动态生成它（不是后端发来的），登记在这里有两个用处：
+       1. isForwardedEvent() 对它成立，将来后端若也开始发同名通知不会被吞；
+       2. 这条白名单就是「宿主会对 webview 说什么」的唯一清单，
+          新增类型不登记就会被下一次审计判成"漏了一条"。 */
+  'bg/status'];
 
 /**
  * 这条 webview 消息是不是「要 /skill 候选」。
@@ -203,21 +218,56 @@ let pendingConfirm = null;
 
 /**
  * 转发一条 RPC 事件。webview 还没就绪时先入队，等 webview ready 后补发。
+ *
+ * params.sess 是这条事件属于哪个会话（游离态是空串）。多连接之后
+ * 「谁的 turn/begin」必须分得清，否则 A 跑完一条 turn/end 会把 B 的
+ * 「运行中」状态、确认条一起收掉。事件本身**一律照原样转发**，
+ * 只有宿主自己的镜像（turnActive / pendingConfirm / turnStartedAt）
+ * 只认当前界面会话那一条 —— 那三个标记的语义就是「界面此刻这一轮」。
+ *
+ * P07：真正拿来做隔离判据的是 `params.cid`（来源连接的标识）。
+ * 这里补默认值是「宿主自己产生的事件」的兜底 —— 它们不属于任何一条
+ * 后端连接，语义上就是「界面此刻这个会话」，所以盖 `uiCid`。
+ * 池子转发过来的事件已经在 `onPoolEvent` 里盖好了来源连接的 cid，不会被覆盖。
  * @param {any} message
  */
 function forwardEvent(message) {
-  if (message && message.type === 'turn/begin') {
-    turnActive = true;
-    const startedAt = message.params && message.params.startedAt;
-    turnStartedAt = (typeof startedAt === 'number' && startedAt > 0) ? startedAt : 0;
-  } else if (message && message.type === 'turn/end') {
-    turnActive = false;
-    turnStartedAt = 0;              // 轮次结束，起点失效
-    pendingConfirm = null;          // 轮次结束，确认条自然失效
-  } else if (message && message.type === 'confirm/request') {
-    pendingConfirm = message;
-  } else if (message && message.type === 'confirm/result') {
-    pendingConfirm = null;
+  // 单一真源：从这里出去的每一条事件都必须带 sess（+ 能带就带 cid）。
+  //  · 后端通知由 onPoolEvent 盖上**来源连接**绑定的会话名与 cid；
+  //  · 宿主自己产生的事件（中断提示、握手提示、收口 turn/end）在下面补上
+  //    `uiSession` / `uiCid` —— 它们的语义就是「界面此刻这个会话」。
+  // 在这里兜底而不是逐个调用点手写：漏一处就会让某条通知落到「没有会话」的
+  // 分支上，P03 只能把它当成当前会话，切走之后会画错地方。
+  if (!message || typeof message !== 'object') {
+    return;
+  }
+  const rawParams = message.params;
+  const params = (rawParams && typeof rawParams === 'object') ? Object.assign({}, rawParams) : {};
+  if (typeof params.sess !== 'string') {
+    params.sess = uiSession;
+  }
+  if (typeof params.cid !== 'string' || !params.cid) {
+    // uiCid 为空（还没握手 / 没有主连接）时保持空串：webview 会退回 sess 判据，
+    // 而不是把这条事件当成「别人的」丢掉。
+    params.cid = uiCid;
+  }
+  message = { type: message.type, params: params };
+  const sess = params.sess;
+  const isCurrent = sess === null || sess === uiSession;
+  if (isCurrent) {
+    if (message && message.type === 'turn/begin') {
+      turnActive = true;
+      const startedAt = message.params && message.params.startedAt;
+      turnStartedAt = (typeof startedAt === 'number' && startedAt > 0) ? startedAt : 0;
+    } else if (message && message.type === 'turn/end') {
+      turnActive = false;
+      turnStartedAt = 0;              // 轮次结束，起点失效
+      pendingConfirm = null;          // 轮次结束，确认条自然失效
+    } else if (message && message.type === 'confirm/request') {
+      pendingConfirm = message;
+    } else if (message && message.type === 'confirm/result') {
+      pendingConfirm = null;
+    }
   }
   if (!webviews.size) {
     pendingEvents.push(message);
@@ -317,9 +367,15 @@ function endTurnLocally(why) {
   // 两相对照就暴露了这个不一致。
   // forwardEvent 会把它们压进 pendingEvents，webview 就绪时统一补发。
   forwardEvent({ type: 'notice', params: {
-    text: '⚠ 这一轮被中断，上面的回答可能不完整\n' + why
+    text: '⚠ 这一轮被中断，上面的回答可能不完整\n' + why,
+    sess: uiSession,
+    // 这一轮属于界面此刻挂着的那条连接 —— 路由键也要一起给，
+    // 否则 webview 只能按会话名猜（游离态下会猜错）。
+    cid: uiCid
   } });
-  forwardEvent({ type: 'turn/end', params: { reason: 'cancelled' } });
+  forwardEvent({ type: 'turn/end', params: {
+    reason: 'cancelled', sess: uiSession, cid: uiCid
+  } });
 }
 
 /** 把 webview 就绪前攒下的事件补发出去 */
@@ -368,6 +424,352 @@ function broadcast(message) {
       console.warn('[narnat] postMessage 失败：', err && err.message ? err.message : err);
     }
   }
+}
+
+/* ------------------ 多连接：会话 ↔ 后端进程（P02） ------------------ */
+
+/**
+ * 当前界面所处的会话名（'' = 游离态，还没 /save）。
+ *
+ * 与 lastInit.session.current 是同一件事的两个用途：lastInit 是给 webview 的
+ * 握手快照，这个变量给「请求该发给哪条连接」和「turn/end 之后是 done 还是 idle」。
+ * 两者由 setUiSession / rememberCurrentSession 同步维护。
+ *
+ * ⚠ P07：**它不是路由键**。路由键是下面那个 `uiCid`。会话名会改（自动命名 /
+ * /save / /cd / rename / merge）、会撞名、游离态下还是空串 —— 用它当路由键
+ * 就是「未保存对话里 AI 干活的内容串进下一个新对话」那个 P0 的根因。
+ * @type {string}
+ */
+let uiSession = '';
+/**
+ * 界面此刻所挂的那条连接的 `cid`（连接标识，永不为空、终生不变）。
+ *
+ * 与 uiSession 是一对：uiSession 给人看（顶栏那行字），uiCid 决定
+ * 「事件该不该画进当前对话区」（webview 的 `CUR_CID` 与它配对）。
+ * 维护点只有三处，漏一处就会串台：
+ *   · `startRpc()`   —— 新起的主连接
+ *   · `adoptAsMain()` —— 切/新建/探索/合并之后把某条连接提为前台
+ *   · `stopRpc()` / 池子 `shutdownAll()` —— 一条都不剩了，清成 ''
+ * 另外 `bgPool.pin(entry, true)` 会顺手把池子自己的 `currentCid` 同步过来。
+ * @type {string}
+ */
+let uiCid = '';
+/** 连接池。第一次 startRpc 时才建：早建没有可用的启动参数。 @type {BgPool | null} */
+let bgPool = null;
+/** 当前界面会话对应的池条目（= rpc 所属的那一条） @type {any} */
+let mainEntry = null;
+
+/**
+ * 取（必要时创建）连接池。
+ * @returns {BgPool}
+ */
+function ensurePool() {
+  if (bgPool) {
+    return bgPool;
+  }
+  bgPool = new BgPool({
+    max: MAX_BG,
+    // 后台连接与主连接用同一份启动参数：切会话不该换 exe / cwd / 超时
+    clientOptions: () => {
+      const settings = lastRpcSettings || rpcSettings();
+      return {
+        command: settings.executable,
+        args: settings.args,
+        cwd: settings.cwd,
+        timeout: settings.timeout,
+        onLog: (line) => console.log('[narnat:rpc] ' + line)
+      };
+    },
+    onEvent: onPoolEvent,
+    onStatus: onPoolStatus,
+    onRename: onPoolRename,
+    onExit: onPoolExit,
+    // 池子唯一需要「跟用户说一句话」的场合：后台已满时切走的那个会话这一轮被停了。
+    // 走 broadcast（不是 reportError）：它不是错误，界面也不该进离线态。
+    onNotice: (text) => broadcast({ type: 'notice', params: { text } }),
+    // 成员集合变了（新增一条活连接 / 回收了一条）→ 会话列表的行全集变了。
+    // P08 现象 1：未命名会话只活在池子里，磁盘列表里没有它；池子不通知，
+    // 列表就永远少这一行（见 mergeLiveRows / scheduleLiveRowsRefresh）。
+    onMembersChanged: () => scheduleLiveRowsRefresh()
+  });
+  bgPool.setCurrent(uiSession);
+  bgPool.setCurrentCid(uiCid);
+  return bgPool;
+}
+
+/**
+ * 记下「界面此刻在哪个会话」，池子的状态机据此判 done / idle。
+ *
+ * ⚠ 它只管**会话名**。路由键是 `setUiCid`（两者必须一起维护，见那里的注释）。
+ * @param {string} name
+ */
+function setUiSession(name) {
+  uiSession = typeof name === 'string' ? name : FREE_SESSION;
+  if (bgPool) {
+    bgPool.setCurrent(uiSession);
+  }
+}
+
+/**
+ * 记下「界面此刻挂在哪条连接上」（路由键）。
+ * @param {string} cid
+ */
+function setUiCid(cid) {
+  uiCid = (typeof cid === 'string') ? cid : '';
+  if (bgPool) {
+    bgPool.setCurrentCid(uiCid);
+  }
+}
+
+/**
+ * 这条 client 还属于池子吗（= 它还是宿主认识的一条活连接）。
+ * 用它替代原来的 `rpc === client`：多连接后「不是主连接」不等于「已经过期」，
+ * 用旧判据会把后台会话的回执整条丢掉。
+ * @param {any} client
+ * @returns {boolean}
+ */
+function isLivePoolClient(client) {
+  return !!(bgPool && client && bgPool.getByClient(client));
+}
+
+/**
+ * 当前界面会话那条连接（没有主连接时退到池里任意一条已握手的）。
+ * @returns {any | null}
+ */
+function currentPoolEntry() {
+  if (mainEntry && !mainEntry.closing && mainEntry.client) {
+    return mainEntry;
+  }
+  if (bgPool) {
+    const byName = bgPool.get(uiSession);
+    if (byName && byName.client) {
+      return byName;
+    }
+    for (const entry of bgPool.list()) {
+      if (!entry.closing && entry.init && entry.client) {
+        return entry;
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * 给 params 盖上「来源连接的会话名 + 来源连接的 cid」。
+ *
+ * 两个字段的语义（P07 之后代码只该信 cid）：
+ *   · `sess` —— 给人看的会话名，游离态是 `''`。**它不能当路由键**：
+ *     会话改名会变、撞名会重、游离态下更是两条连接同为 `''`。
+ *     保留它只是为了老 webview 的兼容路径（以及状态点显示）。
+ *   · `cid`  —— 这条事件**确实来自哪条连接**。永不为空、终生不变。
+ *     webview 用它做后台隔离判据（`params.cid !== CUR_CID` → 不是当前这条）。
+ * @param {any} params
+ * @param {string} sess 来源连接的会话名（游离态传 ''）
+ * @param {string} cid 来源连接的 cid（拿不到就传 ''，webview 会退回 sess 判据）
+ * @returns {object}
+ */
+function withSession(params, sess, cid) {
+  const out = (params && typeof params === 'object') ? Object.assign({}, params) : {};
+  out.sess = typeof sess === 'string' ? sess : FREE_SESSION;
+  // 传了 cid 就必须盖上去（哪怕调用方 params 里已经有一个 —— 那个可能是
+  // 上一条事件的残留，来源以调用方为准）；没传就保持原样（不清空别人的字段）。
+  if (typeof cid === 'string' && cid) {
+    out.cid = cid;
+  }
+  return out;
+}
+
+/**
+ * 回执里盖上「属于哪个会话 / 哪条连接 / 这条请求实际给了谁」。
+ *
+ * `sess` 与 `routedTo` 是给人看、给老路径用的；`cid` 才是 webview 认领
+ * 「这条回执对应哪条连接」的唯一可靠字段（P07：`session/result` 的 `cid`
+ * 会被 webview 直接吃成 `CUR_CID`）。
+ * @param {any} params
+ * @param {any} route
+ * @returns {object}
+ */
+function withRoute(params, route) {
+  const out = (params && typeof params === 'object') ? Object.assign({}, params) : {};
+  const sess = (route && typeof route.sess === 'string') ? route.sess : uiSession;
+  out.sess = sess;
+  out.routedTo = (route && typeof route.routedTo === 'string') ? route.routedTo : sess;
+  // cid 的优先级：route 明确给的 → route.entry 的 → 这条 client 反查到的 → 界面当前那条。
+  // 多级兜底是为了「漏了一个调用点也不会把事件盖成别人的 cid」——
+  // 盖错 cid 比不盖更糟（不盖还有 sess 兜底，盖错就是直接串台）。
+  let cid = (route && typeof route.cid === 'string') ? route.cid : '';
+  if (!cid && route && route.entry && typeof route.entry.cid === 'string') {
+    cid = route.entry.cid;
+  }
+  if (!cid) {
+    const byClient = (bgPool && route && route.client) ? bgPool.getByClient(route.client) : null;
+    if (byClient && typeof byClient.cid === 'string') {
+      cid = byClient.cid;
+    }
+  }
+  if (!cid) {
+    cid = uiCid;
+  }
+  if (cid) {
+    out.cid = cid;
+  }
+  if (route && route.requested) {
+    out.requested = route.requested;
+  }
+  return out;
+}
+
+/**
+ * 把宿主自己的路由字段从要发给后端的参数里摘掉。
+ * `sess` / `cid` / `routedTo` 只对宿主有意义，后端不认识它们；留着虽然目前会被
+ * 忽略，但一旦后端开始严格校验参数就是「一发消息就 -32602」。
+ * @param {any} params
+ * @returns {any}
+ */
+function stripRouteParams(params) {
+  if (!params || typeof params !== 'object') {
+    return params;
+  }
+  if (params.sess === undefined && params.routedTo === undefined &&
+      params.requested === undefined && params.cid === undefined) {
+    return params;
+  }
+  const out = Object.assign({}, params);
+  delete out.sess;
+  delete out.routedTo;
+  delete out.requested;
+  // `cid` 是 P07 的反向通道路由键（webview 用它指名「发给哪条连接」）：
+  // 它是**宿主内部**的字段，绝不能出现在 RPC 参数里。
+  delete out.cid;
+  return out;
+}
+
+/**
+ * 把某条连接提为「主连接」（界面此刻说的话都发给它）。
+ *
+ * 这也是「用户切走到别处」的唯一出口：旧前台在这里被降级成后台。
+ * 池子对降级有一个硬规则（P06 §①-4）：**后台已满 8 条时打断它自己**这一轮
+ * 并回收它，代价只落在刚被切走的那个会话身上 —— 而不是把用户挡在外面。
+ * 降级必须**显式**调一次 `pin(旧, false)`：池子的 `pin(新, true)` 里那段隐式
+ * 降级不套这条规则（它不知道谁是「刚被切走的」），漏了这一步后台就会悄悄
+ * 涨到第 9 条，上限形同虚设。
+ * @param {any} entry
+ * @returns {any | null}
+ */
+function adoptAsMain(entry) {
+  if (!entry || !entry.client) {
+    return null;
+  }
+  const client = entry.client;
+  // 必须在 mainEntry 被覆盖之前抓住「被切走的那个」
+  const prevMain = mainEntry;
+  rpc = client;
+  mainEntry = entry;
+  lastAuthority = client;
+  lastError = null;
+  connectedAt = Date.now();
+  // 这条连接自己的握手快照就是这个会话的真实快照（后台跑过几轮时它比旧快照新）
+  lastInit = entry.init || null;
+  setUiSession(entry.session);
+  // 路由键与会话名一起挪：只改其中一个，事件路由与实际显示的会话就分叉了
+  // （那正是 P0 串台的形态：界面看着新对话，事件还按旧连接算）。
+  setUiCid(entry.cid);
+  if (bgPool) {
+    // 先降级旧的、再提新的：顺序反了的话（先 pin 新的）旧的已经被隐式降级，
+    // 这次显式调用会变成「本来就是后台」的空操作，打断规则永远不触发。
+    if (prevMain && prevMain !== entry) {
+      bgPool.pin(prevMain, false);
+    }
+    bgPool.pin(entry, true);
+  }
+  return entry;
+}
+
+/**
+ * 发一条增量状态（bg/status 形态一）。
+ *
+ * ⚠ 这里**不能**套 `withSession(...)`：普通事件流的 `params.sess` 语义是
+ * 「这条事件来自哪条连接」，而 bg/status 里的 `sess` 是「被描述的那个会话」。
+ * 套上去会让 P03 把整类状态通知当成别的会话的后台事件吞掉（P03 §3.4-⑤ 点名）。
+ * @param {any} entry
+ */
+function sendBgStatus(entry) {
+  if (!bgPool || !entry) {
+    return;
+  }
+  broadcast({ type: 'bg/status', params: bgPool.statusPayload(entry) });
+}
+
+/**
+ * 发一条全量快照（bg/status 形态二）。
+ * 会话切换/新建/探索/合并之后必须发一次：webview 只有从快照里才看得到新的 current。
+ */
+function sendBgSnapshot() {
+  if (!bgPool) {
+    return;
+  }
+  broadcast({ type: 'bg/status', params: bgPool.snapshot() });
+}
+
+/**
+ * 池子收到一条后端通知：盖上它**来源连接**的 sess 与 cid 后照原样转发。
+ * 这里是「按来源连接路由事件」的唯一出口 —— 不再有「不是当前会话就丢掉」。
+ *
+ * `cid` 是路由的权威字段（P07）：`sess` 在游离态是空串、改名会变，
+ * 用它当隔离判据会让「未保存对话」的正文串进下一个新对话。
+ * @param {any} entry
+ * @param {{method: string, params: object}} message
+ */
+function onPoolEvent(entry, message) {
+  if (!message || !isForwardedEvent(message.method)) {
+    return;
+  }
+  forwardEvent({
+    type: message.method,
+    params: withSession(message.params, entry.session, entry.cid)
+  });
+}
+
+/**
+ * 某条连接状态变了 → 下发增量。
+ * @param {any} entry
+ */
+function onPoolStatus(entry) {
+  sendBgStatus(entry);
+}
+
+/**
+ * 某条连接的会话名变了（游离态被自动命名 / /save / /cd）。
+ * 绑定键改了还不够：界面上的 current、宿主的 uiSession、会话列表都得跟着走。
+ * @param {any} entry
+ * @param {string} oldName
+ * @param {string} newName
+ */
+function onPoolRename(entry, oldName, newName) {
+  if (entry === mainEntry) {
+    setUiSession(newName);
+    rememberCurrentSession(newName);
+  }
+  sendBgStatus(entry);
+  sendBgSnapshot();
+  if (oldName === FREE_SESSION && newName && rpc && rpc.isConnected()) {
+    // 后台那个游离态刚变成了正式会话：抽屉里必须能看到这个新名字
+    refreshSessions(rpc);
+  }
+}
+
+/**
+ * 后台连接进程退出了（主连接由 startRpc 里那个 exit 处理器负责）。
+ * @param {any} entry
+ */
+function onPoolExit(entry) {
+  if (entry === mainEntry) {
+    return;
+  }
+  const name = entry.session || '（未保存的对话）';
+  forwardEvent({ type: 'notice', params: withSession({ text:
+    '⚠ 后台会话「' + name + '」的后端进程已退出，它这一轮的进展可能不完整'
+  }, entry.session, entry.cid) });
 }
 
 /* ---------------- UI 自省：驱动并读取 webview 真实 DOM ---------------- */
@@ -1148,6 +1550,11 @@ function scheduleReconnect(reason) {
 
 /**
  * 启动（或重启）后端子进程，成功后发 initialize。
+ *
+ * 多连接之后这里只负责「主连接」：它是一条**游离态**的后端进程（新进程必然是
+ * 新对话），由池子托管 —— 全仓唯一一处 RpcClient 构造在 bg-pool.js 里。
+ * 别的会话各自持有自己的连接，重启主连接不会把它们一起清掉
+ * （崩溃重连时尤其重要：那几条正在跑）。
  * @param {string} [reason] 谁触发的：restart（手动/配置变更）| crash（崩溃重连）
  */
 function startRpc(reason) {
@@ -1163,20 +1570,31 @@ function startRpc(reason) {
       sessionBeforeRestart = before;
     }
   }
-  stopRpc();
+  // 崩溃重连只换掉死掉的那一条：后台正在跑的会话不能被一次重连全部清掉。
+  // 手动重启 / 改配置 / 切工作区则整体回收 —— 旧进程的 cwd、exe、配置全过期了。
+  stopRpc({ all: reason !== 'crash' });
   const settings = rpcSettings();
   lastRpcSettings = settings;
-  const client = new RpcClient({
-    command: settings.executable,
-    args: settings.args,
-    cwd: settings.cwd,
-    timeout: settings.timeout,
-    onLog: (line) => console.log('[narnat:rpc] ' + line)
-  });
+  const pool = ensurePool();
+  let entry;
+  try {
+    entry = pool.acquire(FREE_SESSION, { pin: true });
+  } catch (err) {
+    const message = err && err.message ? err.message : String(err);
+    console.warn('[narnat] 无法分配后端连接：' + message);
+    reportError('Narnat 后端未启动：' + message);
+    return;
+  }
+  const client = entry.client;
   rpc = client;
+  mainEntry = entry;
   lastAuthority = client;
   lastInit = null;
   lastError = null;
+  setUiSession(FREE_SESSION);
+  // 新主连接 = 新 cid。不在这里盖的话，界面会拿上一条（已经死了的）连接的
+  // cid 去判「这条事件是不是我的」，重连后的所有事件都会被当成别人的丢掉。
+  setUiCid(entry.cid);
 
   client.on('*', (msg) => {
     if (msg && msg.method === 'session/saved') {
@@ -1193,17 +1611,21 @@ function startRpc(reason) {
         lastInit.session.current = cur;
       }
     }
-    if (isForwardedEvent(msg.method)) {
-      forwardEvent({ type: msg.method, params: msg.params });
-    }
+    // 【不要再在这里转发事件】事件转发统一由池子的回调（onPoolEvent）做：
+    // 它会给每条事件盖上来源连接的 sess。宿主自己再转一次的话，同一条通知
+    // 会被转发两遍，其中一遍没有 sess —— 界面会把它当「当前会话」的内容。
   });
 
   client.on('exit', (info) => {
     if (rpc !== client) {
-      // 主动重启（改配置 / 点「立即重启」）换掉的旧实例：不报错误（新实例马上接上），
-      // 但正在跑的那一轮必须收口。原来这里直接 return —— 用户改完 API Key 点重启，
-      // 正在写的回答被掐断且没有任何「不完整」标记（用户把半句话当结论）。
-      endTurnLocally('后端已重启。');
+      // 不是当前主连接。两种情形必须分开：
+      //   · 它曾经是主连接、刚刚被换掉（重启/改配置）→ 正在跑的那一轮要收口；
+      //   · 它已经变成后台连接（用户切走了）→ 绝不能拿它的退出去收口
+      //     **当前**会话的那一轮，那一轮在另一条进程里跑得好好的。
+      // 判据用 lastAuthority（只有「代表过界面的那条」才允许说话）。
+      if (client === lastAuthority) {
+        endTurnLocally('后端已重启。');
+      }
       return;
     }
     // 进程没了：握手重试也没意义了，停掉等待中的那一次
@@ -1416,13 +1838,18 @@ function requestInitialize(client, reason) {
       }
       lastInit = result;
       lastError = null;
+      // 池里的条目也要记一份握手快照：用户切走之后它就是「后台会话最近一次
+      // 自报的状态」，切回来时先拿它顶上（随后还会再问一次 initialize）。
+      if (mainEntry && mainEntry.client === client) {
+        mainEntry.init = result;
+      }
       // 记下握手时刻：退出时用它判断这次连接「撑够久了没有」，
       // 决定要不要把退避计数清零。不能在这里直接清零（见 RECONNECT_STABLE_MS）。
       connectedAt = Date.now();
       console.log('[narnat] initialize 成功，version=' + (result && result.version) +
         ' protocol=' + (result && result.protocol) +
         (wasWaiting ? '（超时后重试成功，此前只是启动慢）' : ''));
-      broadcast({ type: 'initialize', params: result });
+      broadcast({ type: 'initialize', params: withSession(result, uiSession, uiCid) });
       if (wasWaiting) {
         // 超时期间界面被告知的是「可能已在执行」而不是「未发送」：这里把状态说清楚，
         // 免得用户还把刚才那条当成没发出去、再发一遍（后端会再执行一遍）。
@@ -1526,7 +1953,17 @@ function requestInitialize(client, reason) {
   );
 }
 
-function stopRpc() {
+/**
+ * 停掉主连接（必要时连后台连接一起停）。
+ *
+ * @param {{all?: boolean}} [options]
+ *   all !== false：整个池子一起回收（手动重启 / 改配置 / 切工作区 / 停用扩展）——
+ *       后台连接还挂在旧 cwd、旧 exe、旧配置上，留着只会写错项目。
+ *   all === false：只回收死掉的那条主连接（崩溃重连）—— 后台那几条正在跑，
+ *       一次重连把它们全杀掉的代价是用户几十分钟的活。
+ */
+function stopRpc(options) {
+  const opts = options || {};
   // 主动停止（配置变更/停用扩展）不该触发重连：取消已排队的重试
   if (reconnectTimer) {
     clearTimeout(reconnectTimer);
@@ -1538,11 +1975,29 @@ function stopRpc() {
   handshakeWaiting = false;
   handshakeAttempt = 0;
   const old = rpc;
+  const oldEntry = mainEntry;
   rpc = null;
+  mainEntry = null;
+  // 主连接没了：界面此刻不挂任何连接，路由键必须一起清 ——
+  // 留着上一个 cid 会让新连接的 initialize/事件全被判成「别人的」。
+  setUiCid('');
   if (old) {
     // 主动换掉的实例仍然「曾经是权威连接」：它上面在途的请求会 reject，
     // 那些错误的去向由 beginHandshake 的补发交代（见 isAuthorityClient）。
     lastAuthority = old;
+  }
+  const all = opts.all !== false;
+  if (bgPool) {
+    if (all) {
+      bgPool.shutdownAll().catch((err) => {
+        console.warn('[narnat] 关闭后端连接池失败：', err && err.message ? err.message : err);
+      });
+    } else if (oldEntry) {
+      bgPool.release(oldEntry, 'stop').catch((err) => {
+        console.warn('[narnat] 关闭旧后端失败：', err && err.message ? err.message : err);
+      });
+    }
+  } else if (old) {
     old.dispose().catch((err) => {
       console.warn('[narnat] 关闭旧后端失败：', err && err.message ? err.message : err);
     });
@@ -1577,20 +2032,270 @@ function rememberCurrentSession(name) {
 }
 
 /**
+ * 「未命名活连接」在会话列表里的**行名**前缀。
+ *
+ * 为什么需要一个占位名而不是直接给空串：会话列表用 `data-name` 当行的身份
+ * （点击、高亮、行内确认全靠它），空串会让「所有未保存对话」共用一行。
+ * 所以行名 = 前缀 + cid —— cid 唯一且终生不变，两条未命名连接因此是两行。
+ *
+ * 为什么选 `\u0001` 这个控制字符（而不是 `\u0000` 或 `?` 之类）：
+ *   · 它**不可能出现在真实会话名里**：会话名最终是磁盘上的文件名，用户
+ *     没法在终端/输入框里敲出 U+0001（`/save` 走的是行内文本），
+ *     所以不会与真实行撞名；
+ *   · 它**能活着穿过 HTML**：`\u0000` 在 HTML 属性值里会被解析器换成
+ *     U+FFFD（行名写进去、读出来就不是同一个串了），U+0001 不在那条规则里；
+ *   · webview 侧有一份**逐字相同**的常量（design/ui-full.html 的
+ *     `LIVE_NAME_PREFIX`），两边必须一起改，否则那一行会显示成一串乱码。
+ * 除了这个前缀，行上还有显式字段 `live` / `liveOnly` / `cid` —— 判据优先用
+ * 字段，前缀只用于「显示文案」和「这条行名不是真会话名」的兜底判断。
+ */
+const LIVE_NAME_PREFIX = '\u0001unsaved:';
+/* 显示文案（「未保存对话」）不在这里用：文案归 webview
+   （design/ui-full.html 的 LIVE_UNSAVED_LABEL），宿主只管行身份与字段。
+   两边靠 `live` / `liveOnly` / `cid` 三个显式字段对接，不靠文案。 */
+
+/** 拼一条未保存连接的行名 */
+function liveRowName(cid) {
+  return LIVE_NAME_PREFIX + cid;
+}
+
+/**
+ * 这条池条目还活着吗（进程在、不在回收途中）。
+ * 与 bg-pool 内部的 `_alive` 判据保持一致，但这里是宿主侧的独立判断：
+ * 池子可能还留着一个已崩但未摘除的条目，那种不能进列表（点进去必然报错）。
+ * @param {any} entry
+ * @returns {boolean}
+ */
+function poolEntryAlive(entry) {
+  if (!entry || entry.closing || !entry.client) return false;
+  if (typeof entry.client.isConnected === 'function') {
+    return !!entry.client.isConnected();
+  }
+  return !entry.exited;
+}
+
+/**
+ * 这条连接内存里的消息条数（拿不到就 0）。
+ * 用 `initialize` 快照里的 messages —— 那正是「这条连接自己记得的对话」，
+ * 比磁盘上的文件新（自动保存有 token 阈值，没到阈值根本不写盘）。
+ * @param {any} entry
+ * @returns {number}
+ */
+function liveMessageCount(entry) {
+  const session = entry && entry.init && entry.init.session;
+  return (session && Array.isArray(session.messages)) ? session.messages.length : 0;
+}
+
+/**
+ * 把「池子里有活连接、但磁盘列表里没有」的会话合成行，合并进 session/list 的结果。
+ *
+ * **这是 P08 的核心修补：行全集 = 磁盘会话 ∪ 池里的活连接。**
+ * 后端 `session/list` 只报磁盘上的会话文件（`server.py::_m_session_list` →
+ * `list_sessions_tree_checked`），而未命名会话没落盘（自动保存有 token 阈值），
+ * 于是「正在后台干活的那个未保存对话」在列表里**根本不存在** —— 用户点一次
+ * 「新建对话」，那一行就凭空消失，要等它跑完、自动保存成功才回来。
+ * 而它的内容明明还活在池子里那条连接的进程中。行全集归宿主算，webview 只看
+ * 「行」，不必知道这一行是磁盘来的还是内存来的（下沉复杂性）。
+ *
+ * 规则：
+ *   · 未命名（`entry.session === ''`）→ **一定**加一行，行名用占位名（带 cid）；
+ *   · 已命名但磁盘 groups 里找不到同名 → 也加一行（自动保存还没落盘但已被自动命名）；
+ *   · 磁盘上已经有这一行 → **不重复加**，以磁盘那行为准，只补 `live` / `cid`
+ *     （点它仍能按 cid 路由到那条连接）；
+ *   · 合成行的形状与后端给的行**完全一致**（`{name,time,count,group,ghost,
+ *     current,deleted,children}`），额外带 `cid` 与 `live` / `liveOnly`；
+ *   · 插到 `groups[0].sessions` 的**最前面**（今天那组顶部）。
+ *
+ * 纯函数（不读全局）：`entries` 由调用方给（生产是 `bgPool.list()`，
+ * `scripts/verify-bg-live-rows.js` 直接喂假条目，不必起后端）。
+ *
+ * @param {any} payload 后端 session/list 的结果
+ * @param {any[]} entries 池里的条目（bgPool.list() 的形态）
+ * @returns {any} 合并后的新 payload（`groups` 一定是新数组；输入不是对象就原样返回）
+ */
+function mergeLiveRows(payload, entries) {
+  const src = (payload && typeof payload === 'object') ? payload : payload;
+  if (!src || typeof src !== 'object') return src;
+  if (!Array.isArray(src.groups)) return src;
+  // groups / sessions / 行都复制一层：调用方给的很可能是后端回执对象，
+  // 就地 unshift 或就地盖 live/cid 会让「同一份行对象被两处当成不同快照」这种
+  // 坑显形（也让人没法把这个函数当纯函数测）。行对象都很小，复制一遍无成本。
+  const groups = src.groups.map((g) => (g && typeof g === 'object')
+    ? Object.assign({}, g, {
+      sessions: Array.isArray(g.sessions)
+        ? g.sessions.map((s) => ((s && typeof s === 'object') ? Object.assign({}, s) : s))
+        : []
+    })
+    : { sessions: [] });
+  const groupLabel = (groups[0] && typeof groups[0].label === 'string') ? groups[0].label : '';
+
+  // 磁盘上已有的名字（父会话名 + 「父/子」全路径都算）
+  const onDisk = new Set();
+  for (const g of groups) {
+    for (const s of g.sessions) {
+      if (!s || typeof s.name !== 'string' || !s.name) continue;
+      onDisk.add(s.name);
+      const kids = Array.isArray(s.children) ? s.children : [];
+      for (const c of kids) {
+        if (c && typeof c.name === 'string' && c.name) onDisk.add(s.name + '/' + c.name);
+      }
+    }
+  }
+
+  const list = Array.isArray(entries) ? entries : [];
+  // 顺序：前台那条（用户此刻正看着）在最前，其余按创建时间 —— 与抽屉里
+  // 「最新的在最上面」的观感一致；不排序的话顺序取决于池子内部的增删历史。
+  const ordered = list
+    .filter((entry) => poolEntryAlive(entry))
+    .slice()
+    .sort((a, b) => {
+      const pa = a.pinned ? 1 : 0;
+      const pb = b.pinned ? 1 : 0;
+      if (pa !== pb) return pb - pa;
+      return (a.createdAt || 0) - (b.createdAt || 0);
+    });
+
+  const added = [];
+  const handled = new Set();
+  for (const entry of ordered) {
+    const name = (typeof entry.session === 'string') ? entry.session : FREE_SESSION;
+    const cid = (typeof entry.cid === 'string') ? entry.cid : '';
+    if (name) {
+      if (onDisk.has(name)) {
+        // 磁盘上已经有这一行：以磁盘那行为准，只补「它在池里还有一条活连接」。
+        // 补 cid 是为了让点击能按 cid 路由到那条连接（而不是按名字去磁盘读）。
+        for (const g of groups) {
+          for (const s of g.sessions) {
+            if (!s || s.name !== name) continue;
+            s.live = true;
+            if (cid) s.cid = cid;
+          }
+        }
+        continue;
+      }
+      if (handled.has(name)) continue;   // 同名两条（撞名）：列表里只留一行
+      handled.add(name);
+      added.push({
+        name,
+        time: '',
+        count: liveMessageCount(entry),
+        group: groupLabel,
+        ghost: false,
+        current: name === uiSession,
+        deleted: false,
+        children: [],
+        cid,
+        live: true,
+        // liveOnly：磁盘上**没有**这一行，只能靠池子里的连接看到它。
+        // webview 据此判断「点它不能走 sessionSwitch」（后端会回会话不存在），
+        // 必须走 peek（按 cid 取内存历史）。
+        liveOnly: true
+      });
+      continue;
+    }
+    // 未命名：一条连接一行，行名带上 cid 才唯一
+    if (!cid) continue;                  // 连 cid 都没有：定位不了，宁可不画
+    const rowName = liveRowName(cid);
+    if (handled.has(rowName)) continue;
+    handled.add(rowName);
+    added.push({
+      name: rowName,
+      time: '',
+      count: liveMessageCount(entry),
+      group: groupLabel,
+      ghost: false,
+      current: cid === uiCid,
+      deleted: false,
+      children: [],
+      cid,
+      live: true,
+      liveOnly: true
+    });
+  }
+
+  if (added.length) {
+    if (!groups.length) groups.push({ label: groupLabel, sessions: [] });
+    groups[0].sessions = added.concat(groups[0].sessions);
+  }
+  return Object.assign({}, src, { groups });
+}
+
+/**
+ * 池子的**成员集合**变了（新增一条活连接 / 回收了一条）→ 会话列表的行全集变了。
+ *
+ * 为什么不在每次 `sendBgSnapshot()` 之后都重刷：bg/status 全量快照在
+ * **每条连接**的每一轮 turn/begin、turn/end 之后都会发一次，而
+ * `session/list` 是一次真后端的磁盘扫描请求 —— 挂上去就是请求风暴
+ * （8 条后台连接各跑一轮 = 十几条多余的 session/list）。
+ * 所以改成「只有成员增删才刷」，由 bg-pool 的 `onMembersChanged` 触发，
+ * 再加 120ms 去抖（新建对话一次操作会连着 spawn 一条、回收一条）。
+ */
+const LIVE_ROWS_REFRESH_MS = 120;
+/** 上面的去抖定时器（null = 没有待执行的刷新） @type {any} */
+let liveRowsTimer = null;
+
+/**
+ * 安排一次「行全集」重刷（去抖）。窗口期内的多次成员变化合并成一次请求。
+ */
+function scheduleLiveRowsRefresh() {
+  if (liveRowsTimer) return;
+  liveRowsTimer = setTimeout(() => {
+    liveRowsTimer = null;
+    // 用**主连接**去问磁盘列表：刚 spawn 的那条连接可能还在握手，
+    // 向它发 session/list 会失败（后端没 initialize 完）。
+    const conn = (rpc && typeof rpc.isConnected === 'function' && rpc.isConnected())
+      ? rpc
+      : (() => {
+        const entry = currentPoolEntry();
+        return (entry && entry.client && typeof entry.client.isConnected === 'function'
+          && entry.client.isConnected()) ? entry.client : null;
+      })();
+    if (!conn) return;      // 一条可用连接都没有：列表本来也无从刷新
+    refreshSessions(conn);
+  }, LIVE_ROWS_REFRESH_MS);
+  // 别因为这个定时器把 Node 事件循环钉住（扩展宿主里无所谓，脚本里利索）
+  if (liveRowsTimer && typeof liveRowsTimer.unref === 'function') liveRowsTimer.unref();
+}
+
+/**
  * 拉一次会话列表并推给 webview。
+ *
+ * 多连接之后「谁回的这一份」要分清：session/list 的 `current` 是**那条连接自己**
+ * 的当前会话，后台连接的 current 与界面此刻显示的会话无关 —— 直接照抄会让
+ * 顶栏会话名跳成别人。所以只有主连接报的 current 才写进 lastInit。
+ *
+ * P08：推送之前先过一遍 `mergeLiveRows` —— 后端的列表**只有磁盘上的会话**，
+ * 而池里还有「未命名、没落盘但还活着」的连接。行全集在这里拼齐，webview
+ * 只管画行（它不必知道这一行来自磁盘还是内存）。
  * @param {RpcClient} client
  */
 async function refreshSessions(client) {
   try {
     const result = await client.request('session/list', {});
+    if (!isLivePoolClient(client) && !isAuthorityClient(client)) {
+      return;
+    }
+    // 这份列表是哪条连接回的：cid 优先按 client 反查（后台连接的列表也要
+    // 带上它自己的 cid，否则界面没法把「这条会话名 → 哪条连接」记下来）。
+    const askCid = (() => {
+      const entry = bgPool ? bgPool.getByClient(client) : null;
+      return (entry && typeof entry.cid === 'string') ? entry.cid : uiCid;
+    })();
+    const payload = (result && typeof result === 'object') ? Object.assign({}, result) : result;
     if (rpc === client) {
-      broadcast({ type: 'session/list', params: result });
       // 只在后端明确报了 current（字符串或 null）时更新；老后端不带该字段时
       // 别把已知的会话名抹掉
-      if (result && (result.current === null || typeof result.current === 'string')) {
-        rememberCurrentSession(result.current);
+      if (payload && (payload.current === null || typeof payload.current === 'string')) {
+        rememberCurrentSession(payload.current);
       }
+    } else if (payload && typeof payload === 'object') {
+      payload.current = uiSession || null;
     }
+    // 行全集 = 磁盘会话 ∪ 池里的活连接（见 mergeLiveRows）。
+    // 后端只看得到磁盘上的会话文件，未命名会话没落盘 —— 不补这一段，
+    // 用户点一次「新建对话」，后台还在干活的那个未保存对话就从列表里消失了。
+    const merged = mergeLiveRows(payload, bgPool ? bgPool.list() : []);
+    broadcast({ type: 'session/list', params: withSession(merged, uiSession, askCid) });
   } catch (err) {
     const message = err && err.message ? err.message : String(err);
     console.warn('[narnat] session/list 失败：', message);
@@ -1601,11 +2306,13 @@ async function refreshSessions(client) {
     // 前端 applySessionList 已经支持 { groups, error } 形态（会画一行
     // 「读取会话列表失败」并在下次成功时撤掉），所以这里按那个契约回即可。
     // 只给 error 不给 groups 不行 —— 前端会因 groups 不是数组整条丢弃。
-    if (rpc === client) {
-      broadcast({ type: 'session/list', params: {
+    if (isLivePoolClient(client) || isAuthorityClient(client)) {
+      const errEntry = bgPool ? bgPool.getByClient(client) : null;
+      const errCid = (errEntry && typeof errEntry.cid === 'string') ? errEntry.cid : uiCid;
+      broadcast({ type: 'session/list', params: withSession({
         groups: [], current: null, isChild: false,
         error: '读取会话列表失败：' + message
-      } });
+      }, uiSession, errCid) });
     }
   }
 }
@@ -1736,7 +2443,7 @@ function settleChatFailure(client, err) {
     }
     return false;
   }
-  const authority = isAuthorityClient(client);
+  const authority = isAuthorityClient(client) || isLivePoolClient(client);
   if (!authority && !(entry && entry.reported)) {
     // 真正被换掉的旧实例、且这笔账还没交代过：它有没有执行会由重连时的补发
     // 统一交代（beginHandshake → flushUncertainReceipts）。这里再说一遍就是
@@ -1771,90 +2478,100 @@ function settleChatFailure(client, err) {
  * @param {string} message 可读失败原因
  * @param {object} [params] 原始参数（session/result 需要用它的 action/name）
  * @param {object} [errData] JSON-RPC 错误的 data（透传 retryable/canForce）
+ * @param {object} [route] 这条请求的路由结果（盖 sess / routedTo 用）
  */
-function failReceipt(type, message, params, errData) {
+function failReceipt(type, message, params, errData, route) {
+  /**
+   * 本函数的唯一出口：失败回执同样要带 sess / routedTo。
+   * 不带的话 webview 无法判断「这条失败是 A 的还是 B 的」——
+   * 而反向通道回落时，routedTo 是唯一能说明「实际发给了谁」的字段。
+   */
+  const send = (receiptType, payload) => {
+    const body = (payload && typeof payload === 'object') ? payload : {};
+    broadcast({ type: receiptType, params: withRoute(body, route) });
+  };
   // chat/cancel 失败必须显式回执：否则 webview 会一直停在「运行中」
   // （stop 按钮不还原、输入框不可用）。busy 是最常见的失败原因。
   if (type === 'chat') {
-    broadcast({ type: 'chat/result', params: { accepted: false, error: message } });
+    send('chat/result', { accepted: false, error: message });
   } else if (type === 'cancel') {
-    broadcast({ type: 'cancel/result', params: { cancelled: false, error: message } });
+    send('cancel/result', { cancelled: false, error: message });
   } else if (type === 'sessionList') {
     // sessionList 失败也必须回执：用户点「展开其余」时按钮会停在
     // 「正在加载全部会话…」永不恢复（data-pending 不释放）；
     // 面板打开时的自动刷新失败则让抽屉空白且毫无说明（用户以为会话全丢）。
     // 按前端已支持的 { groups, error } 契约回，前端会画一行
     // 「读取会话列表失败」并在下次成功时撤掉。
-    broadcast({ type: 'session/list', params: {
+    send('session/list', {
       groups: [], current: null, isChild: false,
       error: '读取会话列表失败：' + message
-    } });
+    });
   } else if (type === 'sessionHistory') {
     // 失败也必须回执：不回的话界面那个「加载中…」按钮永远不还原，
     // 用户反复点也没用（锁只在回执到达时解开，见 ui-full.html 的 OFFLINE_BLOCKED/回执复位）。
-    broadcast({ type: 'history/result', params: { ok: false, error: message } });
+    send('history/result', { ok: false, error: message });
   } else if (isSkillListType(type)) {
     // 技能目录读不到/扫不动时也要回执：界面在等这一份候选，
     // 不回就永远停在「没有技能」——和「没有技能」看起来一样，但原因完全不同。
-    broadcast({ type: 'skill/result', params: { items: [], error: message } });
+    send('skill/result', { items: [], error: message });
   } else if (type === 'configDescribe') {
     // 设置面板在等这一份配置全貌，不回就永远停在「正在读取配置…」。
-    broadcast({ type: 'config/describe', params: { ok: false, items: [], groups: [],
-      error: message, message: message } });
+    send('config/describe', { ok: false, items: [], groups: [],
+      error: message, message: message });
   } else if (type === 'narnatmdGet') {
-    broadcast({ type: 'narnatmd/result', params: { ok: false, error: message,
-      message: message } });
+    send('narnatmd/result', { ok: false, error: message,
+      message: message });
   } else if (type === 'narnatmdSet') {
-    broadcast({ type: 'narnatmd/saved', params: { ok: false, error: message,
-      message: message } });
+    send('narnatmd/saved', { ok: false, error: message,
+      message: message });
   } else if (type === 'configSet') {
     // config/set 抛错（-32000 写盘失败 / -32603 内部错误）必须回执。
     // 不回执会怎样（实测）：界面点下拉时已经本地打了勾、换了按钮文字，
     // 后端其实没写成功 —— 用户以为切换了模型，下次重开面板又变回旧值。
-    broadcast({ type: 'config/result', params: { ok: false, error: message, message } });
-    broadcast({ type: 'configSet/result', params: { ok: false, error: message, message } });
+    send('config/result', { ok: false, error: message, message });
+    send('configSet/result', { ok: false, error: message, message });
   } else if (type === 'confirmReply') {
     // confirm/reply 失败（超时、后端已不在等这条确认）也必须回执。
     // 不回执会怎样（实测）：界面点完就写了「已提交确认，等待后端执行…」，
     // 而后端根本没收到 —— 那句话永久停在等待状态，用户一直等一个不会发生的执行。
-    broadcast({ type: 'confirm/result', params: {
+    send('confirm/result', {
       accepted: false, ok: false, error: message, message: message
-    } });
+    });
   } else if (type === 'chatInsert') {
     // 插话失败（掉线、旧后端没有 chat/insert 回 -32601、内部错误）也必须回执。
     // 不回执会怎样：前端在 submitInsert 里已经把输入框清空了，它等的就是这个
     // 返回值 —— 没有回执，用户打的那句话既没进队列、也没回到输入框，屏幕上
     // 一条痕迹都没有（比原来「静默 return」更糟）。reason 用一个前端认识的
     // 专有值，避免被误当成 'idle'（那会让它改走普通发送）。
-    broadcast({ type: 'chatInsert/result', params: {
+    send('chatInsert/result', {
       inserted: false, reason: 'error', error: message, message: message
-    } });
+    });
   } else if (type === 'queueSteer') {
     // 「插话发送」失败必须回执。后端 -32010（当前轮次已结束）是最常见的拒绝，
     // 前端要靠这条回执解 busy，并把原因显示出来 —— 不回执会怎样：那一行三颗
     // 按钮永久 disabled（点下去就置 busy，只等这一条），用户以为面板卡死；
     // 而消息其实还在排队队列里，等这一轮跑完才发出去。
-    broadcast({ type: 'queueSteer/result', params: {
+    send('queueSteer/result', {
       steered: false, error: message, message: message
-    } });
+    });
   } else if (type === 'queueRemove' || type === 'queueEdit') {
     // 同一条理由：删/改的回执没到，busy 就不解，行也停在原地。
     const key = type === 'queueRemove' ? 'removed' : 'edited';
     const payload = { error: message, message: message };
     payload[key] = false;
-    broadcast({ type: type + '/result', params: payload });
+    send(type + '/result', payload);
   } else if (type === 'command') {
     // command/exec 抛错（-32000 业务拒绝、-32603 内部错误）时也必须回执。
     // 原来这条只在 handled:false 时回，异常路径一条都不发 —— 界面点了
     // 「保存当前为…」完全没反应，用户不知道存没存（实测）。
-    broadcast({ type: 'command/result', params: {
+    send('command/result', {
       command: (params && params.command) || '',
       args: (params && params.args) || '',
       text: (params && params.text) || '',
       origin: (params && params.origin) || '',
       ok: false, handled: true, noop: false, lines: [message],
       stateChanged: [], error: message
-    } });
+    });
   } else if (type === 'sessionNew' || type === 'sessionSwitch' ||
              type === 'sessionDelete' || type === 'sessionRename' ||
              type === 'sessionExplore' || type === 'sessionDone') {
@@ -1866,16 +2583,503 @@ function failReceipt(type, message, params, errData) {
     // 拒绝切换时，界面需要知道这是**可强制继续**的拒绝（而不是真坏了），
     // 才能弹「强制切换」让用户自己决定。掉线路径的 errData 是空对象，
     // 透传出去就是 false —— 语义正确（掉线不是「可强制」的拒绝）。
-    broadcast({ type: 'session/result', params: {
+    send('session/result', {
       action: type, error: message,
       retryable: !!(errData && errData.retryable),
       canForce: !!(errData && errData.canForce)
-    } });
+    });
   }
 }
 
+/* ------------- 请求路由：一条消息该发给哪个会话的连接（P02） ------------- */
+
+/**
+ * 这些 webview 消息属于「当前界面所处的会话」：它们会跑轮次 / 动这条会话的
+ * 上下文，必须打给那个会话自己的连接。
+ *
+ * `cancel` 之所以在这里就够了，是因为「停止按钮只停当前会话那一条连接」这件事
+ * 由**路由**保证，不需要再遍历所有连接去逐个 cancel（遍历反而会掐断后台会话）。
+ */
+const SESSION_ROUTE_TYPES = {
+  chat: 1, cancel: 1, chatInsert: 1, insertList: 1, insertEdit: 1, insertRemove: 1,
+  queueList: 1, queueEdit: 1, queueRemove: 1, queueSteer: 1, confirmReply: 1, command: 1
+};
+
+/**
+ * 这些不跑轮次，串行到「主连接」（界面当前所在的那一条）即可。
+ * 单独列出来不是为了分流（它们与上面落到同一条连接），而是为了让
+ * 「哪些消息有资格代表界面」这件事在代码里有一张能逐行看懂的名单。
+ */
+const MAIN_ROUTE_TYPES = {
+  sessionList: 1, sessionHistory: 1, sessionDelete: 1, sessionRename: 1,
+  sessionDone: 1, configSet: 1, configDescribe: 1, narnatmdGet: 1, narnatmdSet: 1,
+  skillList: 1, 'skill/list': 1
+};
+
+/**
+ * 目标会话已经有连接时返回它（session/switch 的上游用它决定「复用」）。
+ *
+ * 认三个键，优先级从高到低：`cid`（P07 的新路由键，唯一且不受改名影响）、
+ * `name`（正常切换）、`sess`（P03 走反向通道指定「要切回哪条连接」）。
+ * 只认 name 的话，一条只带 sess/cid 的 sessionSwitch 会落到默认路由上，
+ * 被真的发成 session/switch —— 那会把目标连接正在跑的那一轮掐断。
+ * @param {any} params
+ * @returns {any | null}
+ */
+function switchTargetEntry(params) {
+  const p = (params && typeof params === 'object') ? params : {};
+  const cid = (typeof p.cid === 'string') ? p.cid.trim() : '';
+  const name = (typeof p.name === 'string') ? p.name.trim() : '';
+  const sess = (typeof p.sess === 'string') ? p.sess.trim() : '';
+  if (!bgPool || (!cid && !name && !sess)) {
+    return null;
+  }
+  const entry = cid ? bgPool.getByCid(cid) : bgPool.get(name || sess);
+  if (!entry || entry.closing || !entry.client) {
+    return null;
+  }
+  if (typeof entry.client.isConnected === 'function' && !entry.client.isConnected()) {
+    return null;
+  }
+  return entry;
+}
+
+/** 拼 session/result 时要丢掉的握手字段（它们只属于 initialize，不属于切会话回执） */
+const ADOPT_SKIP_KEYS = {
+  session: 1, theme: 1, inputHistory: 1, version: 1, protocol: 1,
+  workdir: 1, configWarnings: 1, apiKeyMissing: 1
+};
+
+/**
+ * 用某条连接自己的握手快照拼一份 session/switch 回执。
+ *
+ * 为什么能这么拼：`initialize` 回的就是那条进程**当前**的会话状态
+ * （session.current / messages / isChild）加上会话级配置快照，
+ * 与后端 session/switch 的返回字段是同一套。区别只在于——我们没发 switch，
+ * 所以那个进程正在跑的那一轮不会被掐断。
+ * @param {any} entry
+ * @param {any} init
+ * @returns {object}
+ */
+function switchPayloadFromInit(entry, init) {
+  const src = (init && typeof init === 'object') ? init : {};
+  const session = (src.session && typeof src.session === 'object') ? src.session : {};
+  const out = {};
+  for (const key of Object.keys(src)) {
+    if (ADOPT_SKIP_KEYS[key]) continue;
+    out[key] = src[key];
+  }
+  out.action = 'sessionSwitch';
+  out.current = (typeof session.current === 'string' && session.current)
+    ? session.current
+    : entry.session;
+  out.isChild = !!session.isChild;
+  if (Array.isArray(session.messages)) {
+    out.messages = session.messages;
+    out.messageCount = session.messages.length;
+  }
+  if (typeof session.hasMore === 'boolean') out.hasMore = session.hasMore;
+  if (session.before !== undefined) out.before = session.before;
+  if (typeof session.total === 'number') out.total = session.total;
+  return out;
+}
+
+/**
+ * 切回一条**已经在跑**的连接。
+ *
+ * 关键：这里**不发 session/switch**。发过去会让后端
+ * `_settle_before_context_change` 掐断它自己正在跑的那一轮 ——
+ * 而「切回 A 还能看到它这一路的完整过程」正是本任务要的效果。
+ * 因此改为向它要一份自己的快照（initialize，纯读），拼成切换回执。
+ * @param {any} entry
+ */
+async function adoptSessionSwitch(entry) {
+  const client = entry.client;
+  const init = await refreshEntryInit(entry);
+  const payload = switchPayloadFromInit(entry, init);
+  adoptAsMain(entry);
+  // cid 必须是**新连接**的：webview 收到这条回执就把 CUR_CID 换成它，
+  // 之后凡是别的连接发来的事件一律当后台攒着（P07 的核心判据）。
+  broadcast({ type: 'session/result', params: withRoute(payload, {
+    sess: entry.session, routedTo: entry.session, cid: entry.cid
+  }) });
+  console.log('[narnat] 切回已有连接：' + (entry.session || '（游离态）') +
+    ' cid=' + entry.cid + '（复用连接，未重新 spawn、未发 session/switch）');
+  // 这条后台连接可能正卡在「等用户点确认」上：后端 confirm/request 只发一次，
+  // 用户切走那一刻那条事件就没人看见了（webview 那边也按「别的会话」丢掉了）。
+  // 不在这里补发，用户切回来只看到一个 waiting 状态点、没有可点的按钮，
+  // 这一轮永远不结束，而池子里那条连接还白占一个名额。
+  const waiting = bgPool ? bgPool.pendingConfirmOf(entry) : null;
+  if (waiting) {
+    forwardEvent({ type: 'confirm/request', params: withSession(waiting, entry.session, entry.cid) });
+  }
+  await refreshSessions(client);
+  sendBgSnapshot();
+}
+
+/**
+ * 这条请求该用哪条连接。
+ *
+ * 路由表（与任务书一一对应）：
+ *   · chat / cancel / chatInsert / insert* / queue* / confirmReply / command
+ *       → 当前界面所处的会话那条连接
+ *   · sessionSwitch  → 目标会话名；已有连接就复用（见 adoptSessionSwitch），
+ *                       没有就用主连接（它此刻没跑轮次）或新开一条游离连接
+ *   · sessionNew / sessionExplore → 游离态（新对话）。
+ *                       主连接没跑轮次就就地新建，正在跑就另起一条，绝不打断它
+ *                       （explore 还要在那条新连接上先 switch 到父会话名，
+ *                        这样后端 `_m_session_explore` 才认得出父会话）
+ *   · sessionList / sessionHistory / sessionDelete / sessionRename / sessionDone
+ *     / configSet / configDescribe / narnatmdGet / narnatmdSet / skillList
+ *       → 主连接（界面当前所在的那条；没有就退到池里任意一条已握手的）
+ * @param {string} type
+ * @param {any} params
+ * @returns {Promise<object>}
+ */
+async function resolveRoute(type, params) {
+  const p = (params && typeof params === 'object') ? params : {};
+  const isConnected = (entry) => !!(entry && !entry.closing && entry.client
+    && (typeof entry.client.isConnected !== 'function' || entry.client.isConnected()));
+
+  // ⓪ 反向通道（P07 的新判据）：webview 用 `params.cid` 指名「这条请求发给哪条连接」。
+  //    **优先级高于 params.sess** —— 理由就是 P07 要修的那个 P0：
+  //    游离态会话名是空串，`sess:''` 根本指不出「哪一条」（两条游离连接同键），
+  //    而 cid 唯一、不受改名影响、绝不会撞车。
+  //    找不到这条连接时退回下面的 sess / 默认路由，回执里的 cid/routedTo 会
+  //    说明实际给了谁（webview 据此判断「我要的那条已经没了」）。
+  const requestedCid = (typeof p.cid === 'string' && p.cid) ? p.cid : '';
+  if (requestedCid && bgPool) {
+    const entry = bgPool.getByCid(requestedCid);
+    if (isConnected(entry)) {
+      return {
+        client: entry.client, sess: entry.session, cid: entry.cid,
+        routedTo: entry.session, forced: true, entry, requestedCid
+      };
+    }
+  }
+
+  // ① 反向通道（P03 的旧判据）：webview 用 params.sess 指定了目标会话。
+  //    P03 靠这条「切回后台会话、只读拉内存历史、不打断它」——
+  //    找不到对应连接时退回默认路由，回执里的 routedTo 会说明实际给了谁。
+  //    留着它纯粹为了兼容：只要 webview 带了 cid，上面那一段就先命中了。
+  const requested = (typeof p.sess === 'string' && p.sess) ? p.sess : '';
+  if (requested && bgPool) {
+    const entry = bgPool.get(requested);
+    if (isConnected(entry)) {
+      return {
+        client: entry.client, sess: entry.session, cid: entry.cid,
+        routedTo: entry.session, forced: true, entry, requested,
+        requestedCid: requestedCid || undefined
+      };
+    }
+  }
+
+  const currentEntry = currentPoolEntry();
+  const asCurrent = () => {
+    const client = currentEntry ? currentEntry.client : rpc;
+    const sess = currentEntry ? currentEntry.session : uiSession;
+    return {
+      client, sess, routedTo: sess, forced: false, entry: currentEntry,
+      cid: (currentEntry && typeof currentEntry.cid === 'string') ? currentEntry.cid : uiCid,
+      requested: requested || undefined,
+      requestedCid: requestedCid || undefined
+    };
+  };
+
+  if (type === 'sessionSwitch') {
+    const name = (typeof p.name === 'string') ? p.name.trim() : '';
+    if (!name) {
+      return asCurrent();
+    }
+    // 主连接此刻没跑轮次 → 就地切过去，不额外起进程（切走的那段上下文由
+    // 后端 NoSession.enter 的 carry_over 自动保存）。
+    if (isConnected(currentEntry) && !currentEntry.turnActive) {
+      const route = asCurrent();
+      route.rekeyTo = name;
+      return route;
+    }
+    // 主连接正在跑（那一轮在它自己的进程里）：绝不能在它上面发 session/switch,
+    // 那会掐断它自己。新开一条游离连接去接目标会话。
+    const fresh = await ensurePool().ensure(FREE_SESSION, { fresh: true });
+    return {
+      client: fresh.client, sess: FREE_SESSION, routedTo: name, forced: false,
+      entry: fresh, adopt: fresh, rekeyTo: name, requested: requested || undefined
+    };
+  }
+
+  if (type === 'sessionNew') {
+    if (isConnected(currentEntry) && !currentEntry.turnActive) {
+      return {
+        client: currentEntry.client, sess: FREE_SESSION, routedTo: FREE_SESSION,
+        forced: false, entry: currentEntry, rekeyTo: FREE_SESSION,
+        requested: requested || undefined
+      };
+    }
+    const fresh = await ensurePool().ensure(FREE_SESSION, { fresh: true });
+    return {
+      client: fresh.client, sess: FREE_SESSION, routedTo: FREE_SESSION, forced: false,
+      entry: fresh, adopt: fresh, rekeyTo: FREE_SESSION, requested: requested || undefined
+    };
+  }
+
+  if (type === 'sessionExplore') {
+    // 探索分支的父会话由后端按**它自己**的当前会话取（_m_session_explore 里的
+    // `state.session_name()`），所以这条请求必须打在「装着父会话」的那条连接上。
+    //
+    // 但「装着父会话的那条连接」**不等于**「当前界面那条」：父会话正在跑一轮时，
+    // 把 session/explore 打进它自己的进程会让后端先 `_settle_before_context_change`
+    // （rpc/server.py:1716）—— 那一轮会被掐断，而这正是用户点名不许发生的事
+    //（「创建探索分支也不许打断」）。
+    //
+    // 所以分两种：
+    //   · 父会话没在跑 → 就地 explore（原行为，零额外进程）
+    //   · 父会话正在跑 → 另起一条游离连接 E：E 是空的，后端 `_turn_active` 恒
+    //     false，`_cancel_and_wait_turn` 直接返回 (False, True)，一个工具都不掐。
+    //     先在 E 上 `session/switch {name: 父会话}`（E 从此装着父会话的上下文，
+    //     explore 的父会话就是它），再在 E 上 explore，最后把 E 收为主连接 ——
+    //     分支成为 E 的当前会话，A 那条连接一条请求都没多收。
+    //     父会话的内容取自**磁盘上最后一次落盘的快照**（switch 只能从磁盘读）；
+    //     正在跑、还没落盘的那一轮不在分支起点里 —— 这是「不打断」的代价，
+    //     已在 P05 报告里披露。
+    if (isConnected(currentEntry) && !currentEntry.turnActive) {
+      return {
+        client: currentEntry.client, sess: currentEntry.session,
+        routedTo: currentEntry.session, forced: false, entry: currentEntry,
+        requested: requested || undefined
+      };
+    }
+    // 有名有姓的父会话才能被 switch 过去（游离态的父会话本来就不支持 explore：
+    // 后端 NoSession.explore 直接回「当前状态不可用 /explore」）。
+    if (isConnected(currentEntry) && currentEntry.turnActive && currentEntry.session) {
+      const parentName = currentEntry.session;
+      const fresh = await ensurePool().ensure(FREE_SESSION, { fresh: true });
+      try {
+        await fresh.client.request('session/switch', { name: parentName });
+      } catch (err) {
+        // 父会话在磁盘上没有可用快照（被删 / 名字解析失败）：宁可让这次新建分支
+        // 失败并说清原因，也**不**退回「就地 explore」—— 那会把正在跑的那一轮
+        // 掐断，正是本次要修掉的行为。
+        await ensurePool().release(fresh, 'explore-prepare-failed');
+        const why = err && err.message ? err.message : String(err);
+        throw new Error('父会话「' + parentName + '」没有可用的落盘快照（' + why
+          + '）；为避免打断正在进行的这一轮，已取消新建分支');
+      }
+      // E 的内存里现在是父会话了：绑定键跟着改，否则它转出去的事件 sess 会是空串
+      // （游离态），P03 会把它当成「所有会话都该看见的广播」。
+      if (bgPool) {
+        bgPool.setSession(fresh, parentName);
+      }
+      // 快照不用在这里刷：explore 成功后 afterSessionOp 会统一刷新
+      // （那时的快照才是「分支本身」，比这里「刚 switch 到父会话」的更准）。
+      return {
+        client: fresh.client, sess: parentName, routedTo: parentName, forced: false,
+        entry: fresh, adopt: fresh, prepared: 'switch', requested: requested || undefined
+      };
+    }
+    const fresh = await ensurePool().ensure(FREE_SESSION, { fresh: true });
+    return {
+      client: fresh.client, sess: FREE_SESSION, routedTo: FREE_SESSION, forced: false,
+      entry: fresh, adopt: fresh, requested: requested || undefined
+    };
+  }
+
+  if (!SESSION_ROUTE_TYPES[type] && !MAIN_ROUTE_TYPES[type]) {
+    // 名单外的类型（themeGet 之类宿主内部发起的）同样走主连接
+    return asCurrent();
+  }
+  return asCurrent();
+}
+
+/**
+ * 给路由结果补齐 `cid`（这条请求实际打给了哪条连接）。
+ *
+ * 为什么不在 `resolveRoute` 里每条 return 都写一遍：那段代码有 9 个出口
+ * （switch / new / explore 各两种、反向通道两种、默认一种），手写必然漏一条，
+ * 而漏掉的那条就等于「那条请求的回执没有路由键」—— 回执只能退回按会话名归属，
+ * 又是 P0 那个坑。集中补一次，漏不掉。
+ * @param {any} route
+ * @returns {any}
+ */
+function normalizeRouteCid(route) {
+  if (!route || typeof route !== 'object') {
+    return route;
+  }
+  if (typeof route.cid === 'string' && route.cid) {
+    return route;
+  }
+  if (route.entry && typeof route.entry.cid === 'string' && route.entry.cid) {
+    route.cid = route.entry.cid;
+    return route;
+  }
+  const byClient = (bgPool && route.client) ? bgPool.getByClient(route.client) : null;
+  if (byClient && typeof byClient.cid === 'string' && byClient.cid) {
+    route.cid = byClient.cid;
+    return route;
+  }
+  route.cid = uiCid;
+  return route;
+}
+
+/**
+ * 重新向这条连接要一份握手快照，并把池里记着的那份换掉。
+ *
+ * 池里的 `entry.init` 是「进程刚握手那一刻」的快照。会话换过之后（switch /
+ * explore / done），它里面 `session.current` 还是旧值 —— 而
+ * `adoptAsMain()` 会把这份快照提为宿主的 `lastInit`，面板一重建，
+ * `onWebviewReady` 补发的就是它：webview 拿到 `session.current=null`，
+ * 于是把顶栏清成「未保存」、把对话区整块抹掉。用户看到的是
+ * 「切过去聊了几句，重开面板内容全没了」。
+ *
+ * 失败不影响这次操作本身：回执里的 messages 才是界面要画的东西，
+ * 这里只是把「宿主的握手快照」追平。
+ * @param {any} entry
+ * @returns {Promise<any>} 刷新后的快照（拿不到就退回池里那份）
+ */
+async function refreshEntryInit(entry) {
+  if (!entry || !entry.client) {
+    return null;
+  }
+  try {
+    const init = await entry.client.request('initialize', {});
+    if (init && initHasContent(init)) {
+      entry.init = init;
+      return init;
+    }
+  } catch (err) {
+    console.warn('[narnat] 刷新连接快照失败，改用池里缓存的那份：',
+      err && err.message ? err.message : err);
+  }
+  return entry.init || null;
+}
+
+/**
+ * 会话操作成功之后：把池里的绑定键、主连接、uiSession 一起挪到位。
+ * 三处必须同时改 —— 只改一处会让「界面显示的会话」与「请求实际打给谁」分叉。
+ * @param {string} type
+ * @param {any} params
+ * @param {any} route
+ * @param {any} result
+ */
+async function afterSessionOp(type, params, route, result) {
+  const entry = route ? route.entry : null;
+  const current = (result && typeof result.current === 'string' && result.current) ? result.current : '';
+  if (!bgPool) {
+    // 理论上走不到（没有池子就没有连接），但别让这里抛错把回执整条吞掉
+    setUiSession(current);
+    return;
+  }
+  if (current !== '' || type === 'sessionNew') {
+    // adoptAsMain 之前刷新：它会把 entry.init 提为宿主的 lastInit。
+    // 换个顺序就等于「先让宿主抓住旧快照，再把它换掉」，中间那一刻重建面板仍会翻车。
+    await refreshEntryInit(entry);
+  }
+  if (type === 'sessionSwitch') {
+    if (entry) {
+      adoptAsMain(entry);
+      // 后端回的 current 才是真名（子会话会带「父/子」前缀），优先用它；
+      // 老后端不带该字段时才退回请求里给的名字
+      bgPool.setSession(entry, current || route.rekeyTo || entry.session);
+    }
+    setUiSession(mainEntry ? mainEntry.session : current);
+    return;
+  }
+  if (type === 'sessionNew') {
+    if (entry) {
+      adoptAsMain(entry);
+      bgPool.setSession(entry, FREE_SESSION);
+    }
+    setUiSession(FREE_SESSION);
+    rememberCurrentSession(null);
+    return;
+  }
+  if (type === 'sessionExplore') {
+    if (entry) {
+      adoptAsMain(entry);
+      if (current && current !== entry.session) {
+        bgPool.setSession(entry, current);
+      }
+    }
+    setUiSession(current || (entry ? entry.session : FREE_SESSION));
+    return;
+  }
+  if (type === 'sessionDone') {
+    if (entry) {
+      adoptAsMain(entry);
+      bgPool.setSession(entry, current || FREE_SESSION);
+    }
+    setUiSession(current);
+    return;
+  }
+  if (type === 'sessionDelete') {
+    const name = (params && typeof params.name === 'string') ? params.name : '';
+    if (result && result.wasCurrent) {
+      if (entry) {
+        bgPool.setSession(entry, FREE_SESSION);
+      }
+      setUiSession(FREE_SESSION);
+      rememberCurrentSession(null);
+    }
+    // 被删掉的会话若另有一条后台连接，它手里那份上下文已经不存在了：
+    // 没跑轮次就回收（正在跑的绝不杀 —— 宁可让它跑完再由后端自己收尾）
+    const other = name && bgPool ? bgPool.get(name) : null;
+    if (other && other !== mainEntry && !other.turnActive) {
+      await bgPool.release(other, 'session-deleted');
+    }
+    return;
+  }
+  if (type === 'sessionRename') {
+    const from = (params && typeof params.name === 'string') ? params.name : '';
+    const to = current || (params && typeof params.to === 'string' ? params.to : '');
+    if (entry && to && from && entry.session === from) {
+      bgPool.setSession(entry, to);
+      setUiSession(to);
+    }
+    // 后台那条连接的内存里还叫旧名字，留着它保存时会写回旧文件名：没跑就回收
+    const other = from && bgPool ? bgPool.get(from) : null;
+    if (other && other !== mainEntry && !other.turnActive) {
+      await bgPool.release(other, 'session-renamed');
+    }
+    return;
+  }
+}
+
+/**
+ * 把一条 webview 消息转成 RPC 请求。
+ * @param {string} type
+ * @param {string} method
+ * @param {any} params
+ */
 async function dispatch(type, method, params) {
-  const client = rpc;
+  // ① session/switch 打到**目标会话自己的连接**上：已有连接就复用它
+  //    （连 session/switch 都不发，见 adoptSessionSwitch）。这是「切回 A 还能
+  //    看到它这一路过程」的关键 —— 重新 spawn 只会得到一个空后端。
+  if (type === 'sessionSwitch') {
+    const target = switchTargetEntry(params);
+    if (target) {
+      await adoptSessionSwitch(target);
+      return;
+    }
+  }
+
+  // ② 其余类型按路由表选连接
+  let route;
+  try {
+    route = await resolveRoute(type, params);
+    // 一次补齐 route.cid（resolveRoute 里每条 return 都写一遍太容易漏，
+    // 漏一条就等于那条请求的回执没有路由键）。补不出连接 cid 就退回 uiCid。
+    route = normalizeRouteCid(route);
+  } catch (err) {
+    const message = err && err.message ? err.message : String(err);
+    console.warn('[narnat] 无法为 ' + type + ' 分配后端连接：' + message);
+    // 这里还不能用 emit：它是下面才定义的（池满/无法分配时连连接都没有，
+    // 没有 sess 可盖，只能按当前界面会话说一句）
+    broadcast({ type: 'notice', params: withSession({
+      text: '⚠ ' + type + ' 没能发出：' + message
+    }, uiSession, uiCid) });
+    failReceipt(type, message, params, {}, null);
+    return;
+  }
+  const client = route.client;
   if (!client || !client.isConnected()) {
     reportError('后端未连接，无法执行 ' + type);
     // 掉线时**必须**补该消息的类型专用回执。
@@ -1887,7 +3091,7 @@ async function dispatch(type, method, params) {
     //   narnatmdSet    → 永远停在「正在保存…」，用户以为保存没生效
     // 通用分支（RECEIPT_TYPES 那 14 个）在 catch 里各自补过回执，掉线这条
     // 早退路径却一条都没补 —— 这是比 catch 更早的出口，容易漏。
-    failReceipt(type, '后端未连接，无法执行 ' + type, params);
+    failReceipt(type, '后端未连接，无法执行 ' + type, params, {}, route);
     // 用户此刻在等结果：顺手把重连排上，而不是让他干等到手动重载
     if (reconnectAttempt >= RECONNECT_MAX_TRIES && !reconnectTimer) {
       // 自动重连已经放弃过。用户主动发请求 = 明确的「再试一次」信号，
@@ -1898,13 +3102,24 @@ async function dispatch(type, method, params) {
     scheduleReconnect('请求时后端未连接');
     return;
   }
+  /**
+   * dispatch 内的统一回执出口：盖上「这条回执属于哪个会话」与「实际发给了谁」。
+   * 直接 broadcast 的话，P03 无法把 A 的回执与 B 的分开画。
+   */
+  const emit = (receiptType, payload, routeOverride) => broadcast({
+    type: receiptType,
+    params: withRoute(payload, routeOverride || route)
+  });
+  // sess / routedTo 只对宿主有意义，别发给后端（后端一旦严格校验参数就是 -32602）
+  const callParams = stripRouteParams(params);
   try {
     // chat 走 trackChat：握手最终失败时要靠「有多少条已经写出去」决定
     // 是否给界面补一条 chat/result，让它不要把这句话撤回输入框。
     const result = type === 'chat'
-      ? await trackChat(() => client.request(method, params))
-      : await client.request(method, params);
-    if (rpc !== client) {
+      ? await trackChat(() => client.request(method, callParams))
+      : await client.request(method, callParams);
+    if (!isLivePoolClient(client) && !isAuthorityClient(client)) {
+      // 这条连接已经被回收（重启/关窗），回执送了也没人认
       return;
     }
     if (type === 'chat') {
@@ -1912,12 +3127,12 @@ async function dispatch(type, method, params) {
       // 但非 accepted（后端拒绝）必须回执，否则界面永远卡在运行态。
       // handledAsCommand：后端把「以 / 开头的文本」当命令执行了（兜底路径），
       // 命令回执也要一起带给界面，否则用户看不到执行结果。
-      broadcast({ type: 'chat/result', params: Object.assign(
-        { accepted: !!(result && result.accepted) }, result || {}) });
+      emit('chat/result', Object.assign(
+        { accepted: !!(result && result.accepted) }, result || {}));
       return;
     }
     if (type === 'cancel') {
-      broadcast({ type: 'cancel/result', params: result || {} });
+      emit('cancel/result', result || {});
       return;
     }
     if (type === 'confirmReply') {
@@ -1928,20 +3143,25 @@ async function dispatch(type, method, params) {
       // 原来等后端发 confirm/result 通知来清，但后端从不发这个通知（那是
       // 宿主发给前端的），等于永远清不掉。
       pendingConfirm = null;
+      // 池里那份缓存也要清：用户已经答过了，切回来再补发一张确认条，
+      // 点下去后端早就不等了（与上面「原样补发」是同一个坑）。
+      if (bgPool) {
+        bgPool.clearPendingConfirm(client);
+      }
       // 回执仅用于诊断；界面在点击时已本地收起确认条
-      broadcast({ type: 'confirm/result', params: result || { accepted: true } });
+      emit('confirm/result', result || { accepted: true });
       return;
     }
     if (type === 'command') {
       if (result && result.handled === false) {
         // 不是已知命令：告诉 webview「这不是命令」，由它把输入当普通对话渲染，
         // 然后这里再转成 chat/send。少了这条回执，用户输入 /xxx 会什么都不显示。
-        broadcast({ type: 'command/result', params: {
+        emit('command/result', {
           command: params.command || '',
           args: params.args || '',
           text: params.text || '',
           handled: false
-        } });
+        });
         const text = typeof params.text === 'string' && params.text
           ? params.text
           : '/' + params.command + (params.args ? ' ' + params.args : '');
@@ -1958,45 +3178,88 @@ async function dispatch(type, method, params) {
           if (settleChatFailure(client, e2)) {
             return;
           }
-          broadcast({ type: 'chat/result', params: {
+          emit('chat/result', {
             accepted: false,
             error: e2 && e2.message ? e2.message : String(e2)
-          } });
+          });
         }
         return;
       }
       // command/exec 的结果里没有命令名，必须由这里补上：
       // 否则 webview 拼出来只有 "/"，用户看不出执行了什么
-      broadcast({ type: 'command/result', params: Object.assign({
+      emit('command/result', Object.assign({
         command: params.command || '',
         args: params.args || '',
         text: params.text || '',
         // origin:'ui' = 用户点界面按钮触发的，不是自己敲的命令。
         // 界面据此显示「保存成功」而不是回显 /save xxx（用户没打过这行）。
         origin: params.origin || ''
-      }, result) });
+      }, result));
       if (result && Array.isArray(result.stateChanged) && result.stateChanged.indexOf('session') >= 0) {
         await refreshSessions(client);
       }
       return;
     }
     if (type === 'sessionList') {
-      broadcast({ type: 'session/list', params: result });
+      emit('session/list', result);
       return;
     }
     if (type === 'sessionHistory') {
+      /* 「用户进来看过了」也算一次状态变化 —— P08 现象 2 的那个洞。
+         peek 是**只读**的：它不 adoptAsMain，所以池子不会被 pin、也就不会
+         自己把 done/error 清成 idle。不在这里补一刀会怎样：用户点开那条
+         绿点的会话看了内容、webview 本地把点消掉了，可池子仍是 done，
+         下一次 sendBgSnapshot 又把 done 推回来 → 绿点复活。
+         只在 `route.forced`（webview 用 cid 指名要看那条连接）时做：
+         普通的「加载更早」也走这个分支，但它的 route 未必 forced。 */
+      if (bgPool && route && route.forced && route.entry) {
+        bgPool.markSeen(route.entry);
+      }
       // 历史分页回执单独一条类型：它只有「更早一页」这一件事要说，
       // 混进 session/result 会被会话切换那套渲染路径接管（会走 enterSessionFrom
       // 整段清屏重画，用户刚点的「加载更早」反而把当前内容冲掉）。
-      broadcast({ type: 'history/result', params: result || {} });
+      emit('history/result', result || {});
+      // 偷看（params.sess 指定后台会话）时如果那条连接正卡在「等用户点确认」上，
+      // 确认条必须一起回来 —— 否则用户看得到历史、却点不了那个按钮，
+      // 而那一轮在后台永远等下去（后端 confirm/request 只发一次）。
+      // 只在 `route.forced`（webview 指名道姓要那个会话）时补：普通的「加载更早」
+      // 也会走到这里，每次都重发一张确认条会让界面上堆出重复的确认框。
+      const waiting = (bgPool && route.entry && route.forced)
+        ? bgPool.pendingConfirmOf(route.entry)
+        : null;
+      if (waiting) {
+        forwardEvent({ type: 'confirm/request', params: withSession(waiting, route.sess, route.cid) });
+      }
       return;
     }
     if (type === 'sessionSwitch' || type === 'sessionDelete' ||
         type === 'sessionRename' ||
         type === 'sessionExplore' || type === 'sessionDone' ||
         type === 'sessionNew') {
-      broadcast({ type: 'session/result', params: Object.assign({ action: type }, result) });
+      // 先把池里的绑定键/主连接挪到位，再发回执：回执里的 sess 要用**切换后**
+      // 的会话名，否则 P03 会把这句「已进入对话 B」画到 A 上。
+      await afterSessionOp(type, params, route, result);
+      const resultSess = (result && typeof result.current === 'string' && result.current)
+        ? result.current
+        : (type === 'sessionNew' ? FREE_SESSION : uiSession);
+      // cid 必须是**afterSessionOp 之后**那条新连接的（不是请求发出去时那一条）：
+      // webview 收到这条回执就把它吃成 CUR_CID，之后按它给事件分「前台/后台」。
+      // 这个字段错了，新对话就会把旧连接正在跑的内容画进来（P07 的 P0）。
+      const resultCid = (() => {
+        if (mainEntry && typeof mainEntry.cid === 'string' && mainEntry.cid) {
+          return mainEntry.cid;
+        }
+        const after = route && route.entry ? bgPool.getByClient(route.entry.client) : null;
+        if (after && typeof after.cid === 'string' && after.cid) {
+          return after.cid;
+        }
+        return route && typeof route.cid === 'string' ? route.cid : uiCid;
+      })();
+      emit('session/result', Object.assign({ action: type }, result),
+        { sess: resultSess, routedTo: resultSess, cid: resultCid });
       await refreshSessions(client);
+      // 全量快照：webview 只有从这里才知道 current 换成了谁（P03 画状态点用）
+      sendBgSnapshot();
       return;
     }
     if (type === 'configSet') {
@@ -2004,20 +3267,20 @@ async function dispatch(type, method, params) {
       // 主界面的下拉仍收 config/result —— 两条都发，各自的既有消费者不受影响。
       // needRestart 必须一起透传：接口地址/密钥改了要重启后端才生效，
       // 界面据此提示，否则用户改完 key 直接提问拿到 401 会以为 key 错了。
-      broadcast({ type: 'config/result', params: result });
-      broadcast({ type: 'configSet/result', params: Object.assign({ ok: true }, result) });
+      emit('config/result', result);
+      emit('configSet/result', Object.assign({ ok: true }, result));
       return;
     }
     if (type === 'configDescribe') {
-      broadcast({ type: 'config/describe', params: result });
+      emit('config/describe', result);
       return;
     }
     if (type === 'narnatmdGet') {
-      broadcast({ type: 'narnatmd/result', params: result });
+      emit('narnatmd/result', result);
       return;
     }
     if (type === 'narnatmdSet') {
-      broadcast({ type: 'narnatmd/saved', params: result });
+      emit('narnatmd/saved', result);
       return;
     }
     if (isSkillListType(type)) {
@@ -2025,7 +3288,7 @@ async function dispatch(type, method, params) {
       // 混进任何既有 result 都会被那套渲染路径接管（比如 config/result
       // 会去刷新下拉框）。判定用 isSkillListType —— 前端两种拼写都发过，
       // 只认一种就会在这一步把回执丢掉（R45-3 P1-1 的第二个断点）。
-      broadcast({ type: 'skill/result', params: result });
+      emit('skill/result', result);
       return;
     }
     /* 运行中插话的四条：请求成功必须把结果原样回给 webview。
@@ -2039,43 +3302,45 @@ async function dispatch(type, method, params) {
        回执类型统一用「webview 的消息类型 + /result」，与 configSet/result
        同一套命名，避免和 RPC 通知（insert/queued 等）撞名。 */
     if (type === 'chatInsert') {
-      broadcast({ type: 'chatInsert/result', params: result || {} });
+      emit('chatInsert/result', result || {});
       return;
     }
     if (type === 'insertList') {
-      broadcast({ type: 'insertList/result', params: result || {} });
+      emit('insertList/result', result || {});
       return;
     }
     if (type === 'insertEdit') {
-      broadcast({ type: 'insertEdit/result', params: result || {} });
+      emit('insertEdit/result', result || {});
       return;
     }
     if (type === 'insertRemove') {
-      broadcast({ type: 'insertRemove/result', params: result || {} });
+      emit('insertRemove/result', result || {});
       return;
     }
     /* 排队队列的四条回执。同上面的理由：没被任何分支接管的类型会静默走完 ——
        queueList 收不到则面板重建后排队条永远空白；queueEdit / queueRemove 收不到
        则 edited/removed:false 无从判断；queueSteer 收不到则「插话发送」点了没反应。 */
     if (type === 'queueList') {
-      broadcast({ type: 'queueList/result', params: result || {} });
+      emit('queueList/result', result || {});
       return;
     }
     if (type === 'queueEdit') {
-      broadcast({ type: 'queueEdit/result', params: result || {} });
+      emit('queueEdit/result', result || {});
       return;
     }
     if (type === 'queueRemove') {
-      broadcast({ type: 'queueRemove/result', params: result || {} });
+      emit('queueRemove/result', result || {});
       return;
     }
     if (type === 'queueSteer') {
-      broadcast({ type: 'queueSteer/result', params: result || {} });
+      emit('queueSteer/result', result || {});
       return;
     }
   } catch (err) {
     const message = err && err.message ? err.message : String(err);
-    const authority = isAuthorityClient(client);
+    // 「这条连接还说不算数」：多连接之后「不是主连接」≠「已经过期」——
+    // 后台会话那条连接失败也必须回它自己的回执（P03 按 sess 分画）。
+    const known = isAuthorityClient(client) || isLivePoolClient(client);
     // 「请求已写出、只是没等到回执」不能回 chat/result accepted:false：
     // 前端收到它会把那条消息撤回输入框/标成「未发送」，用户重发 →
     // 后端再执行一遍（实测磁盘上出现两份同样的会话）。是否已写出只认账本
@@ -2083,7 +3348,7 @@ async function dispatch(type, method, params) {
     if (type === 'chat' && settleChatFailure(client, err)) {
       return;
     }
-    if (!authority) {
+    if (!known) {
       // 这条请求属于**已经被换掉的旧连接**（手动/自动重连换掉的实例）。
       // 它到底有没有执行，重连流程开始时已经如实交代过一次
       // （beginHandshake → flushUncertainReceipts）；这里再记一次账会让界面
@@ -2099,7 +3364,7 @@ async function dispatch(type, method, params) {
     // 按类型补专用回执（详见 failReceipt 的注释）。
     // 这里额外把 err.data 里的 retryable/canForce 透传出去 ——
     // 后端 -32010 拒绝切换时界面要据此弹「强制切换」，不带就只剩一句红字。
-    failReceipt(type, message, params, (err && err.data) || {});
+    failReceipt(type, message, params, (err && err.data) || {}, route);
     // 业务拒绝不是掉线：busy 表示「上一轮还在跑」，属于正常应答。
     // 把它当离线会挂一条「⚡离线：后端未连接」横幅，还会把运行态打成 false——
     // 停止按钮随之消失，那一轮明明还在跑却停不下来（实测）。
@@ -2109,11 +3374,11 @@ async function dispatch(type, method, params) {
       (err && err.code === -32601) ||
       /\bbusy\b/i.test(message) ||
       /上一轮还在运行/.test(message);
-    if (rpc === client && !isBusinessReject) {
+    if (known && !isBusinessReject) {
       // 后端还活着（这是它回的 JSON-RPC 错误）→ 只是这一条请求失败，
       // 绝不能挂「离线」横幅。实测：后端回 -32603 内部错误时界面写着
       // 「⚡离线：后端未连接」，用户会去查网络，而真正的原因在后端日志里。
-      if (rpc.isConnected && rpc.isConnected()) {
+      if (typeof client.isConnected === 'function' && client.isConnected()) {
         // 【不要重复报】下面这些类型在上面的分支里**已经回过专用回执**，
         // 而前端的专用回执本身就会画一行可见的说明（session/list 走
         // `{groups, error}` → 「读取会话列表失败」；chat 走
@@ -2125,11 +3390,12 @@ async function dispatch(type, method, params) {
         // 第 24 轮我手写了一份，漏掉 configSet 与 confirmReply，那两类失败
         // 就「专用回执 + 通用 notice」双报了。
         if (!RECEIPT_TYPES[type]) {
-          broadcast({ type: 'notice', params: {
+          emit('notice', {
             text: '⚠ 请求失败（' + type + '）：' + message
-          } });
+          });
         }
-      } else {
+      } else if (client === rpc) {
+        // 掉线横幅只属于主连接：后台会话的进程没了不该让整个界面进离线态
         reportError(message + '（' + type + '）');
       }
     }
@@ -2146,7 +3412,10 @@ function onWebviewReady(source) {
   // 补发路径同样要过 initHasContent：否则 requestInitialize 刚拦下的空包
   // 会在这里被原样送达 webview（第 24 轮 Z1 实测 P0，用户界面"已连接但全空"）。
   if (lastInit && initHasContent(lastInit)) {
-    broadcast({ type: 'initialize', params: lastInit });
+    // cid 必须一起补发：新建的 webview 里 CUR_CID 是空串，只能从这里拿到
+    // 「我现在挂在哪条连接上」。不补的话它会退回按会话名判断（老判据），
+    // 而老判据正是 P07 要修掉的那个串台入口。
+    broadcast({ type: 'initialize', params: withSession(lastInit, uiSession, uiCid) });
   } else if (lastInit) {
     // 快照是空包：当错误补发，别让前端以为已就绪
     broadcast({ type: 'rpc/error', params: { message: lastError || INIT_EMPTY_MSG } });
@@ -2174,7 +3443,7 @@ function onWebviewReady(source) {
       // 同样必须过 initHasContent（第三条补发路径）
       if (rpc && rpc === conn && fresh && initHasContent(fresh)) {
         lastInit = fresh;
-        broadcast({ type: 'initialize', params: fresh });
+        broadcast({ type: 'initialize', params: withSession(fresh, uiSession, uiCid) });
         refreshSessions(conn);
       }
     }).catch((err) => {
@@ -2184,7 +3453,13 @@ function onWebviewReady(source) {
   // 后端还在等确认：把那条确认条补发，否则用户眼前没有可点的按钮，
   // 这一轮永远不结束（实测死锁，之后所有消息被 busy 拒绝）。
   if (pendingConfirm) {
-    broadcast(pendingConfirm);
+    // 补发时必须把 cid 换成**界面此刻那条连接**的：缓存的那条是「当时那条连接」
+    // 发来的，中间可能已经重连过（cid 变了）—— 带着旧 cid 补发，webview 会把
+    // 它判成「别人的确认」丢掉，用户眼前没有按钮，那一轮后端一直等下去。
+    const pc = pendingConfirm;
+    const pcParams = Object.assign({}, (pc && pc.params) || {}, { cid: uiCid });
+    if (!uiCid) delete pcParams.cid;      // 还不知道自己是谁时退回 sess 判据
+    broadcast({ type: pc.type, params: pcParams });
   }
   // 一轮正在跑：把运行态补回去，否则重建后的界面没有停止按钮，
   // 用户既停不下来也发不出去（实测）。
@@ -2192,9 +3467,12 @@ function onWebviewReady(source) {
   // 取不到就不带（webview 退回自己的当前时间，与旧行为一致）。
   if (turnActive) {
     broadcast({ type: 'turn/begin', params: turnStartedAt
-      ? { resumed: true, startedAt: turnStartedAt }
-      : { resumed: true } });
+      ? { resumed: true, startedAt: turnStartedAt, sess: uiSession, cid: uiCid }
+      : { resumed: true, sess: uiSession, cid: uiCid } });
   }
+  // 多连接状态：面板重建后必须补一份全量快照 —— 增量事件是流式的、不会重放，
+  // 不补的话会话列表上的状态点（P03）会全是空的，而后台明明还跑着几轮。
+  sendBgSnapshot();
 }
 
 /**
@@ -2793,15 +4071,29 @@ async function deactivate() {
   }
   clearHandshakeTimer();
   handshakeWaiting = false;
+  // 「行全集」重刷的定时器也要一起撤：扩展停用后再发 session/list 没有意义，
+  // 而且那时 rpc 已经是 null（见下面两行），回调里会拿到一条死连接。
+  if (liveRowsTimer) {
+    clearTimeout(liveRowsTimer);
+    liveRowsTimer = null;
+  }
   const client = rpc;
   rpc = null;
+  mainEntry = null;
   // 侧边栏视图由 VSCode 管理生命周期；降级面板需要自己释放
   chatView = undefined;
   if (panel) {
     panel.dispose();
     panel = undefined;
   }
-  if (client) {
+  if (bgPool) {
+    // 整个池子一起收：窗口关了还留着一堆后台进程就是孤儿
+    try {
+      await bgPool.shutdownAll();
+    } catch (err) {
+      console.warn('[narnat] 关闭后端连接池失败：', err && err.message ? err.message : err);
+    }
+  } else if (client) {
     try {
       await client.dispose();
     } catch (err) {
@@ -2855,7 +4147,35 @@ function rpcState() {
     surface: surfaceKind,
     rpcKind: lastRpcSettings ? lastRpcSettings.kind : null,
     rpcCommand: lastRpcSettings ? lastRpcSettings.executable : null,
-    rpcArgs: lastRpcSettings ? lastRpcSettings.args : null
+    rpcArgs: lastRpcSettings ? lastRpcSettings.args : null,
+    /**
+     * 多连接状态（P02）。诊断与验收用：一眼看出池里有几条、各自什么状态、
+     * 哪一条是界面当前会话（current=uiSession）。
+     *
+     * P07：`uiCid` 才是真正的路由键（`uiSession` 只是给人看的会话名）。
+     * `pool.currentCid` 是池子自己那份（由 pin 同步），两者应当一致；
+     * 不一致就说明「界面显示的会话」与「事件路由」已经分叉 —— 那正是串台的形态。
+     */
+    uiSession,
+    uiCid,
+    pool: bgPool ? {
+      max: MAX_BG,
+      activeCount: bgPool.activeCount(),
+      current: bgPool.current,
+      currentCid: bgPool.currentCid,
+      sessions: bgPool.list().map((entry) => ({
+        cid: entry.cid,
+        sess: entry.session,
+        status: entry.status,
+        turnActive: !!entry.turnActive,
+        pinned: !!entry.pinned,
+        init: !!entry.init,
+        pid: entry.client && entry.client.pid !== undefined ? entry.client.pid : null,
+        connected: typeof entry.client.isConnected === 'function'
+          ? !!entry.client.isConnected()
+          : true
+      }))
+    } : null
   };
 }
 
@@ -2863,6 +4183,12 @@ module.exports = {
   activate, deactivate, handleMessage, rpcState,
   uiQuery, uiClick, uiSetValue,
   /** 附件三个纯函数：scripts/verify-c-host.js 直接调它们做验收（不经过 webview） */
-  attachCheck, attachSave, attachThumb
+  attachCheck, attachSave, attachThumb,
+  /**
+   * P08 的「行全集」合并逻辑：纯函数，`scripts/verify-bg-live-rows.js` 直接喂
+   * 假条目做验收（不必起后端、也不必起 webview）。导出它是为了「宿主演算」
+   * 这件事有可执行的证据，而不是只在报告里叙述。
+   */
+  mergeLiveRows, LIVE_NAME_PREFIX
 };
 

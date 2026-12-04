@@ -1,0 +1,49 @@
+=== findstr /n "pin(" src\bg-pool.js src\extension.js === 
+src\bg-pool.js:208:   * `pin(entry, true)` —— 提为前台。**不打断任何连接**：前台上限之外没有名额要占，
+src\bg-pool.js:211:   * `adoptAsMain()` 里显式调 `pin(旧, false)` —— 见任务书 P06 §①-4）。
+src\bg-pool.js:213:   * `pin(entry, false)` —— 降级成后台，**唯一**可能动刀的一刻：后台已经满 8 条时
+src\bg-pool.js:219:  pin(target, value) {
+src\bg-pool.js:284:      // 不 await：rpc-client 的 request 会立刻把字节写进 stdin，而 pin() 是同步的。
+src\bg-pool.js:323:        if (opts.pin) this.pin(existing, true);
+src\bg-pool.js:343:    if (opts.pin) this.pin(entry, true);
+src\extension.js:565: * 降级必须**显式**调一次 `pin(旧, false)`：池子的 `pin(新, true)` 里那段隐式
+src\extension.js:590:      bgPool.pin(prevMain, false);
+src\extension.js:592:    bgPool.pin(entry, true);
+ 
+=== findstr /n "_demote" src\bg-pool.js === 
+18: * 「刚被切走的那个会话」身上（`_demote`：打断它这一轮 + 回收它）。
+214:   * 代价落在它自己身上（见 `_demote`）。
+224:      return this._demote(entry);
+247:  _demote(entry) {
+306:   * 而在旧前台被切走的那一刻（见 `_demote`）。
+ 
+=== findstr /n "_cancelTurn / _notify / onNotice / _bgCount" === 
+src\bg-pool.js:22: * 所以这里只调 `onNotice` 回调，不碰 webview）。
+src\bg-pool.js:62:   * @param {(text: string) => void} [options.onNotice] 需要给用户看的一句话（宿主负责 broadcast）
+src\bg-pool.js:77:    this._onNotice = typeof opts.onNotice === 'function' ? opts.onNotice : null;
+src\bg-pool.js:257:    const bg = this._bgCount();
+src\bg-pool.js:263:      this._cancelTurn(entry);
+src\bg-pool.js:264:      this._notify('后台已满 ' + this.max + ' 个，刚切走的那个会话这一轮已停止');
+src\bg-pool.js:278:  _cancelTurn(entry) {
+src\bg-pool.js:336:    if (!opts.pin && this._bgCount() >= this.max) {
+src\bg-pool.js:613:  _bgCount() {
+src\bg-pool.js:626:  _notify(text) {
+src\bg-pool.js:627:    if (!this._onNotice) return;
+src\bg-pool.js:629:      this._onNotice(text);
+src\extension.js:457:    onNotice: (text) => broadcast({ type: 'notice', params: { text } })
+ 
+=== findstr /n "adoptAsMain" src\extension.js === 
+571:function adoptAsMain(entry) {
+2354:  adoptAsMain(entry);
+2527: * `adoptAsMain()` 会把这份快照提为宿主的 `lastInit`，面板一重建，
+2571:    // adoptAsMain 之前刷新：它会把 entry.init 提为宿主的 lastInit。
+2577:      adoptAsMain(entry);
+2587:      adoptAsMain(entry);
+2596:      adoptAsMain(entry);
+2606:      adoptAsMain(entry);
+ 
+=== findstr /n "PoolLimitError / _limitError / POOL_LIMIT" === 
+src\bg-pool.js:303:   * **这里不会因为「没位置」拒绝用户**（P06 删掉了原来的 PoolLimitError 分支）：
+tests\bg-pool.test.js:186:    // 第 9 条：前台。绝不许再抛 PoolLimitError —— 那个类已经整条删掉了，
+tests\bg-pool.test.js:188:    assert.strictEqual(bgModule.PoolLimitError, undefined,
+tests\bg-pool.test.js:189:      'PoolLimitError 必须已删除（P06 ①-1：这条路径要从用户操作上彻底消失）');

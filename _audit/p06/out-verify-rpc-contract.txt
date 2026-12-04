@@ -1,0 +1,53 @@
+DIAG 前端 post 类型共 34 种：attach/check, attach/pick, attach/save, attach/thumb, cancel, chat, clipboard/write, command, configDescribe, configSet, confirmReply, insertEdit, insertList, insertRemove, narnatmdGet, narnatmdSet, openSettings, prompt, queueEdit, queueList, queueRemove, queueSteer, ready, rendered, sessionDelete, sessionDone, sessionExplore, sessionHistory, sessionList, sessionNew, sessionRename, sessionSwitch, skill/list, ui/result
+PASS S1 能抽出前端 post 类型（脚本自身有效）  :: 抽到 34 种
+DIAG MESSAGE_METHODS 键 26 个：cancel, chat, chatInsert, command, configDescribe, configSet, confirmReply, insertEdit, insertList, insertRemove, narnatmdGet, narnatmdSet, queueEdit, queueList, queueRemove, queueSteer, sessionDelete, sessionDone, sessionExplore, sessionHistory, sessionList, sessionNew, sessionRename, sessionSwitch, skill/list, skillList
+PASS S2 能抽出 MESSAGE_METHODS 的键  :: 抽到 26 个
+DIAG 宿主独立分支判定的 type：attach/check, attach/pick, attach/save, attach/thumb, cancel, chat, chatInsert, clipboard/write, command, configDescribe, configSet, confirm/request, confirm/result, confirmReply, initialize, insertEdit, insertList, insertRemove, narnatmdGet, narnatmdSet, openSettings, prompt, queueEdit, queueList, queueRemove, queueSteer, ready, reconnect, rendered, rpc/error, sessionDelete, sessionDone, sessionExplore, sessionHistory, sessionList, sessionNew, sessionRename, sessionSwitch, skill/list, skillList, turn/begin, turn/end, ui/result
+
+=== 逐类型核对 ===
+  ✓ attach/check      独立分支
+  ✓ attach/pick       独立分支
+  ✓ attach/save       独立分支
+  ✓ attach/thumb      独立分支
+  ✓ cancel            MESSAGE_METHODS
+  ✓ chat              MESSAGE_METHODS
+  ✓ clipboard/write   独立分支
+  ✓ command           MESSAGE_METHODS
+  ✓ configDescribe    MESSAGE_METHODS
+  ✓ configSet         MESSAGE_METHODS
+  ✓ confirmReply      MESSAGE_METHODS
+  ✓ insertEdit        MESSAGE_METHODS
+  ✓ insertList        MESSAGE_METHODS
+  ✓ insertRemove      MESSAGE_METHODS
+  ✓ narnatmdGet       MESSAGE_METHODS
+  ✓ narnatmdSet       MESSAGE_METHODS
+  ✓ openSettings      独立分支
+  ✓ prompt            独立分支
+  ✓ queueEdit         MESSAGE_METHODS
+  ✓ queueList         MESSAGE_METHODS
+  ✓ queueRemove       MESSAGE_METHODS
+  ✓ queueSteer        MESSAGE_METHODS
+  ✓ ready             独立分支
+  ✓ rendered          独立分支
+  ✓ sessionDelete     MESSAGE_METHODS
+  ✓ sessionDone       MESSAGE_METHODS
+  ✓ sessionExplore    MESSAGE_METHODS
+  ✓ sessionHistory    MESSAGE_METHODS
+  ✓ sessionList       MESSAGE_METHODS
+  ✓ sessionNew        MESSAGE_METHODS
+  ✓ sessionRename     MESSAGE_METHODS
+  ✓ sessionSwitch     MESSAGE_METHODS
+  ✓ skill/list        MESSAGE_METHODS
+  ✓ ui/result         独立分支
+
+PASS S3 前端每一种 post 类型都能被宿主接住（差集为空）  :: 差集为空
+PASS S4 skill/list：MESSAGE_METHODS 里两种拼写都有键  :: skillList=true skill/list=true
+PASS S5 skill/list：两处回执判定都走 isSkillListType（函数体外没有裸比较）  :: 有函数=true 函数体外裸比较=false
+PASS S6 skill/list：RECEIPT_TYPES 两种拼写都登记
+
+PASS S7 宿主转发的后端方法在 server.py 里都存在  :: 全部命中
+
+PASS S8 后端会推的通知宿主都转发给 webview（差集为空）  :: methods=bg/status, error, notice, session/config, session/list, session/saved, stats prefixes=turn/,stream/,thinking/,tool/,todo/,verify/,compress/,bg/,confirm/,insert/,queue/
+
+SUMMARY total=ok fail=0
+exit code: 0

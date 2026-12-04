@@ -10,17 +10,18 @@
  *     resetConversationDom 的清屏抹掉，而此时 data-run 已是 false →
  *     两条判据全失效，屏幕上一个字都不提（用户看到的就是这个）
  *
- * 修法：turn/end(cancelled) 时 `noteTurnCut()` 记时间戳，
- * 各条换会话路径用 `turnRunning() || takeCutNotice()` 判断。
+ * 断言（顺序 A = 先 turn/end 后 result，也就是原来漏掉的那一种）。
  *
- * 断言（顺序 A = 先 turn/end 后 result，也就是原来漏掉的那一种）：
- *   Y1 探索分支：turn/end → session/result(explore) 之后**有**「已停止上一轮」
- *   Y2 切回原会话：同样有（这是用户描述的操作链最后一步）
- *   Y3 另存为新会话：turn/end → session/saved{switched:true} 之后有标记
- *   Y4 新建对话：turn/end → session/result(sessionNew) 之后有标记
- *   Y5 删当前会话：turn/end → session/result(delete,wasCurrent) 之后有标记
- *   Y6 顺序 B（result 先到）仍然只补一次，不重复
- *   Y7 没被打断时（正常 done 收尾后切会话）**不能**乱报「已停止上一轮」
+ * **P07 之后的口径**：切会话 / 新建对话 / 进探索分支都**不再打断**正在跑的那一轮
+ * （请求打到别的连接，或另起一条前台连接），所以这三条路径**不该**再出现
+ * 「已停止上一轮」；真正的打断只剩「合并分支」与「删除当前会话」两条。
+ *   Y1 探索分支：不补标记
+ *   Y2 切回原会话：不补标记
+ *   Y3 另存为新会话：不补（保存不清屏，turn/end 的标记还在屏上）
+ *   Y4 新建对话：不补标记
+ *   Y5 删当前会话：**仍然有**标记（这条路径真的会打断）
+ *   Y6 顺序 B（result 先到）：同样不补
+ *   Y7 没被打断时（正常 done 收尾后切会话）**不能**乱报
  *   Y8 新开一轮会清掉记忆（不陈漏到下一轮）
  */
 const fs = require('fs');
@@ -99,17 +100,20 @@ const TEST = String.raw`
   async function run(){
     await boot();
 
-    /* ---- Y1 探索分支：先 turn/end 再 explore 回执 ---- */
+    /* ---- Y1 探索分支：先 turn/end 再 explore 回执 ----
+       P07 之后切会话/新建/进分支都**不再打断**正在跑的那一轮（各走各的连接），
+       所以这几条路径**不该**再补「已停止上一轮」。真正的打断只发生在
+       合并分支（sessionDone）与删除当前会话这两条路径上（见 Y5 / Y9）。 */
     await startTurn(1);
     await cancelThenResult({ action: 'sessionExplore', current: '甲/分支1',
       messages: msgs() });
-    ck('Y1 探索分支：被打断后有「已停止上一轮」（原来一个标记都没有）',
-       cutCount() === 1, '出现 ' + cutCount() + ' 次');
+    ck('Y1 探索分支：不补「已停止上一轮」（切分支已不再打断父会话）',
+       cutCount() === 0, '出现 ' + cutCount() + ' 次');
 
-    /* ---- Y2 再切回原会话：同样要有 ---- */
+    /* ---- Y2 再切回原会话：同样不该有 ---- */
     await startTurn(2);
     await cancelThenResult({ action: 'sessionSwitch', current: '甲', messages: msgs() });
-    ck('Y2 从分支切回原会话：被打断后有标记', cutCount() === 1,
+    ck('Y2 从分支切回原会话：不补标记（切会话已不再打断）', cutCount() === 0,
        '出现 ' + cutCount() + ' 次');
 
     /* ---- Y3 另存为新会话（session/saved switched:true） ----
@@ -134,11 +138,12 @@ const TEST = String.raw`
        document.body.getAttribute('data-run') === 'false',
        document.body.getAttribute('data-run'));
 
-    /* ---- Y4 新建对话 ---- */
+    /* ---- Y4 新建对话：同样不补标记（新建走另一条连接，旧那轮继续跑） ---- */
     clear();
     await startTurn(4);
     await cancelThenResult({ action: 'sessionNew', current: null });
-    ck('Y4 新建对话：被打断后有标记', cutCount() === 1, '出现 ' + cutCount() + ' 次');
+    ck('Y4 新建对话：不补「已停止上一轮」（原那轮在后台继续跑）',
+       cutCount() === 0, '出现 ' + cutCount() + ' 次');
 
     /* ---- Y5 删除当前会话 ---- */
     clear();
@@ -147,7 +152,8 @@ const TEST = String.raw`
       current: null });
     ck('Y5 删除当前会话：被打断后有标记', cutCount() === 1, '出现 ' + cutCount() + ' 次');
 
-    /* ---- Y6 顺序 B（session/result 先到）：仍然只补一次 ---- */
+    /* ---- Y6 顺序 B（session/result 先到）：同样不补 ----
+       切会话已经不再打断在跑的那一轮，所以无论两个事件谁先到都不该出现这句。 */
     clear();
     await startTurn(6);
     emit({ type: 'session/result', params: { action: 'sessionSwitch', current: '乙',
@@ -155,8 +161,8 @@ const TEST = String.raw`
     await sleep(200);
     emit({ type: 'turn/end', params: { reason: 'cancelled' } });
     await sleep(350);
-    ck('Y6 顺序反过来时只补一次（不重复刷两行）', cutCount() === 1,
-       '出现 ' + cutCount() + ' 次');
+    ck('Y6 顺序反过来时也不补（切会话不再打断，两种到达顺序都不该出现）',
+       cutCount() === 0, '出现 ' + cutCount() + ' 次');
 
     /* ---- Y7 正常收尾后切会话：不能乱报 ---- */
     clear();

@@ -1,0 +1,114 @@
+[
+ {
+  "type": "session/result",
+  "params": {
+   "action": "sessionNew",
+   "current": null,
+   "messages": [],
+   "sess": "",
+   "routedTo": "",
+   "cid": "c2"
+  }
+ },
+ {
+  "type": "session/list",
+  "params": {
+   "current": null,
+   "isChild": false,
+   "groups": [
+    {
+     "label": "今天",
+     "count": 4,
+     "sessions": [
+      {
+       "name": "\u0001unsaved:c2",
+       "time": "",
+       "count": 0,
+       "group": "今天",
+       "ghost": false,
+       "current": true,
+       "deleted": false,
+       "children": [],
+       "cid": "c2",
+       "live": true,
+       "liveOnly": true
+      },
+      {
+       "name": "\u0001unsaved:c1",
+       "time": "",
+       "count": 0,
+       "group": "今天",
+       "ghost": false,
+       "current": false,
+       "deleted": false,
+       "children": [],
+       "cid": "c1",
+       "live": true,
+       "liveOnly": true
+      },
+      {
+       "name": "后台会话并发方案选型",
+       "time": "17:20",
+       "count": 30,
+       "group": "今天",
+       "children": [],
+       "current": false,
+       "deleted": false
+      },
+      {
+       "name": "试试你的工具好不好用 (2)",
+       "time": "16:40",
+       "count": 12,
+       "group": "今天",
+       "children": [],
+       "current": false,
+       "deleted": false
+      },
+      {
+       "name": "narnat agent 界面",
+       "time": "15:10",
+       "count": 8,
+       "group": "今天",
+       "children": [],
+       "current": false,
+       "deleted": false
+      },
+      {
+       "name": "试试你的工具好不好用 (3)",
+       "time": "14:02",
+       "count": 5,
+       "group": "今天",
+       "children": [],
+       "current": false,
+       "deleted": false
+      }
+     ]
+    }
+   ],
+   "sess": "",
+   "cid": "c2"
+  }
+ },
+ {
+  "type": "bg/status",
+  "params": {
+   "current": "",
+   "currentCid": "c2",
+   "activeCount": 2,
+   "items": [
+    {
+     "sess": "",
+     "cid": "c2",
+     "status": "idle",
+     "turnActive": false
+    },
+    {
+     "sess": "",
+     "cid": "c1",
+     "status": "running",
+     "turnActive": true
+    }
+   ]
+  }
+ }
+]

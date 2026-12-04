@@ -1,0 +1,71 @@
+{
+ "version": "17.0.11",
+ "protocol": 1,
+ "model": {
+  "current": "deepseek-v4-pro",
+  "options": [
+   "deepseek-v4-pro",
+   "deepseek-flash"
+  ]
+ },
+ "thinking": {
+  "effort": "high",
+  "options": {
+   "low": "快速",
+   "high": "深度",
+   "max": "极致"
+  },
+  "passback": false
+ },
+ "session": {
+  "current": null,
+  "children": [],
+  "isChild": false,
+  "messages": [],
+  "historyHasMore": false,
+  "historyBefore": 0,
+  "historyTotal": 0
+ },
+ "workdir": "d:\\desktop\\NarnatAgent\\_audit\\bg-poc\\wsB",
+ "configWarnings": [],
+ "apiKeyMissing": false,
+ "inputHistory": [],
+ "busySend": "queue",
+ "runtime": {
+  "model": "deepseek-v4-pro",
+  "thinking": "high"
+ },
+ "goal": {
+  "enabled": true,
+  "maxRounds": 10,
+  "locked": true
+ },
+ "plugins": [
+  {
+   "name": "Terminal",
+   "label": "多终端持久 SSH",
+   "enabled": false
+  },
+  {
+   "name": "WebSearch",
+   "label": "联网搜索",
+   "enabled": false
+  },
+  {
+   "name": "Serial",
+   "label": "多终端持久串口",
+   "enabled": false
+  },
+  {
+   "name": "MCP",
+   "label": "MCP 服务器管理",
+   "enabled": false
+  },
+  {
+   "name": "Goal",
+   "label": "目标模式",
+   "enabled": false
+  }
+ ],
+ "pluginsLocked": false
+}

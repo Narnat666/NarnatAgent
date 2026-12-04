@@ -1829,6 +1829,62 @@ body[data-drawer="true"] #toBottom{display:none}
   content:"";position:absolute;left:0;top:3px;bottom:3px;width:2px;
   background:var(--accent);border-radius:1px;
 }
+/* ---------- 会话行状态点（照抄 dsh 的 StateDot：尺寸 / 光晕比例 / 追逐节奏） ----------
+   槽位 16px 定宽、插在会话名之前（父会话行与 .dw-sub 子会话行都有）。
+   idle 什么都不画，**但槽位仍然占位** —— 否则空闲的会话会往左挪 16px，
+   整个列表参差不齐（dsh 的 .slot 也是常驻 16×20）。
+   颜色一律复用已有变量，不新增：
+     running → --accent（主题强调色，One Dark 就是蓝 #61afef）
+     waiting → --warn（琥珀）  done → --ok（绿）  error → --err（红）
+
+   注意这里**不能**照抄 dsh 的写法把 animation-delay 写在行内 style 上：
+   VSCode webview 的 CSP（style-src 不含 unsafe-inline）会把内联 style 属性
+   整条丢掉（见上面「通用小工具类」那段注释），延迟一律写在下面的
+   :nth-child 规则里 —— 效果与 (i-8)*125ms 完全相同。 */
+/* 注意 `padding:0`：全局还有一条 `.slot{padding:4px 0 12px 24px}`（思考块/工具行的
+   展开区在用），那是给对话区那些折叠体准备的。不在这里清掉的话，行里这个槽会
+   被撑成 24px 宽、点被推到最右边，会话名比其它行多缩进一截（实测 24px）。 */
+.dw-item .slot{
+  flex:none;width:16px;height:16px;padding:0;align-self:center;
+  display:inline-flex;align-items:center;justify-content:center;
+}
+/* 静态三态：10px 圆，::before 同色 10% 光晕铺满，::after 同色实心 inset 20%（6px） */
+.dw-item .sdot{position:relative;display:inline-block;width:10px;height:10px;flex:none}
+.dw-item .sdot::before{
+  content:"";position:absolute;inset:0;border-radius:50%;
+  background:currentColor;opacity:.1;
+}
+.dw-item .sdot::after{
+  content:"";position:absolute;inset:20%;border-radius:50%;background:currentColor;
+}
+.dw-item .sdot[data-state="warning"]{color:var(--warn)}
+.dw-item .sdot[data-state="done"]{color:var(--ok)}
+.dw-item .sdot[data-state="error"]{color:var(--err)}
+/* 运行中：3×3 像素追逐。8 个 2px 方块沿外圈顺时针逐格点亮，1s 一轮。
+   负延迟 = 挂载瞬间就在动画中段，不会出现「先静止一秒再开始转」。 */
+.dw-item .smatrix{flex:none;display:block;color:var(--accent)}
+.dw-item .smatrix .scell{fill:currentColor;opacity:.15;animation:narnat-dot-chase 1s infinite}
+.dw-item .smatrix .scell:nth-child(1){animation-delay:-1000ms}
+.dw-item .smatrix .scell:nth-child(2){animation-delay:-875ms}
+.dw-item .smatrix .scell:nth-child(3){animation-delay:-750ms}
+.dw-item .smatrix .scell:nth-child(4){animation-delay:-625ms}
+.dw-item .smatrix .scell:nth-child(5){animation-delay:-500ms}
+.dw-item .smatrix .scell:nth-child(6){animation-delay:-375ms}
+.dw-item .smatrix .scell:nth-child(7){animation-delay:-250ms}
+.dw-item .smatrix .scell:nth-child(8){animation-delay:-125ms}
+/* 四档硬切（不插值）—— 复古像素感就靠这个，数值与 dsh 一字不差 */
+@keyframes narnat-dot-chase{
+  0%,12.4%{opacity:1}
+  12.5%,24.9%{opacity:.6}
+  25%,37.4%{opacity:.35}
+  37.5%,100%{opacity:.15}
+}
+/* 只给读屏看的文字（dsh 的 visuallyHidden）：状态点自身 aria-hidden，
+   状态词放在这里，屏幕阅读器能念出「后台运行中」等四个词。 */
+.dw-item .vh{
+  position:absolute;width:1px;height:1px;overflow:hidden;
+  clip:rect(0 0 0 0);white-space:nowrap;
+}
 .dw-sep{border-top:1px solid var(--line);margin:10px 14px}
 .dw-note{padding:0 14px;font-size:11px;color:var(--fg-faint);line-height:1.7}
 /* 展开/收起更早会话：做成可点的整行，hover 给出可点提示 */
@@ -2737,6 +2793,21 @@ body[data-run="true"] #goalRounds{opacity:.45}
     chat: 0, command: 0, cancel: 0
   };
 
+  /**
+   * 「这条请求处理的是**当前这条会话的上下文**」的类型白名单。
+   *
+   * 只有它们需要跟着 `peekedCur` 带 `params.sess`（见 post 里那段）：
+   * 宿主把这几类按「界面当前会话」找连接，而偷看不会挪动宿主的主连接。
+   * sessionSwitch / sessionNew / sessionExplore / sessionDone **必须排除** ——
+   * 它们的目标是自己决定的（name / 新建的游离态），硬塞一个 sess 会让宿主
+   * 把请求打回当前那条连接上，正在跑的那一轮就会被掐断。
+   */
+  var SESS_SCOPED_POSTS = {
+    chat: 1, cancel: 1, confirmReply: 1, command: 1,
+    chatInsert: 1, insertList: 1, insertEdit: 1, insertRemove: 1,
+    queueList: 1, queueEdit: 1, queueRemove: 1, queueSteer: 1
+  };
+
   function post(type, params) {
     if (REAL && body.getAttribute('data-offline') === 'true' && OFFLINE_BLOCKED[type]) {
       // 说清楚「没执行」，而不是让用户以为是点歪了。
@@ -2754,12 +2825,47 @@ body[data-run="true"] #goalRounds{opacity:.45}
       if (type === 'sessionHistory') { HIST_LOADING = false; syncHistMore(); }
       unlockAllSess();
       pendingSwitchTo = '';
+      // 「偷看后台会话」的锁同理：请求根本没发出去，回执永远不会来，
+      // 不解掉的话那一条会话从此点不动（一直被判「正在等 peek 回执」）。
+      pendingPeek = '';
       return;
     }
-    if (vscodeApi) vscodeApi.postMessage({ type: type, params: params || {} });
+    if (vscodeApi) vscodeApi.postMessage({ type: type, params: postParams(type, params) });
+  }
+
+  /**
+   * 发出去之前给参数收个尾：**偷看**进来的会话要带上路由键。
+   *
+   * 偷看不碰宿主的主连接，所以宿主眼里「界面当前会话」还停在上一个；
+   * 而 chat / cancel / confirm/reply 这些请求宿主是按「界面当前会话」找连接的。
+   * 不带路由键的话：偷看 A 之后打的那句话会打进 B 的上下文里（内容进了错的会话，
+   * 界面还看不见回应——A 的事件被路由挡住了）。
+   *
+   * P07：路由键用 **`params.cid`**（`peekedCid`），不再用 `params.sess`。
+   * 理由：cid 唯一、不受改名影响、游离态下不会撞车 —— 两个未保存对话的
+   * 会话名都是 `''`，用 sess 指路等于没指。只有拿不到 cid（老宿主）时
+   * 才退回 `params.sess`。
+   * 已经明确带了路由键的请求（就是 peek 那条）不覆盖。
+   * @param {string} type webview 消息类型
+   * @param {any} params 原始参数
+   * @returns {any} 可能要补一个 cid / sess 的新对象
+   */
+  function postParams(type, params) {
+    var out = params || {};
+    if (!SESS_SCOPED_POSTS[type]) return out;
+    if (peekedCid) {
+      if (out.cid !== undefined) return out;
+      var byCid = Object.assign({}, out);
+      byCid.cid = peekedCid;
+      return byCid;
+    }
+    if (!peekedCur) return out;
+    if (out.sess !== undefined) return out;
+    var copy = Object.assign({}, out);
+    copy.sess = peekedCur;
+    return copy;
   }
   var lastOfflineHint = '';
-
   var REAL = false;          // 收到 initialize 后切真实态（此前保留演示数据）
   var FIRST_INIT_SEEN = false; // 是否已经历过一次握手（区分冷启动与首次演示态）
   var assistantBuf = '';     // 当前助手消息正文缓冲（原始 Markdown）
@@ -2826,8 +2932,11 @@ body[data-run="true"] #goalRounds{opacity:.45}
   var pendingBranchName = '';
 
   /* ---------- 「正在回答中」的二次确认 ----------
-     见 HTML 里 #askDlg 那段注释。这里只放三个出口（切会话 / 新建对话 /
-     删除当前会话），三个都走同一个函数，弹窗长得一样、按钮顺序也一样。 */
+     见 HTML 里 #askDlg 那段注释。P07 之后**只剩一个**调用点：
+     `applySessionResult` 里后端回 `canForce`（「上一轮还在执行工具，收口不了」）
+     那条岔路 —— 那一次点下去是真的会丢弃这一轮尚未完成的结果，问一句是对的。
+     切会话 / 新建对话那两处问句已删除（它们不再打断任何在跑的一轮）。
+     grep `askInterrupt(` 可看到全部剩余调用点，删到 0 个时本函数一并删掉。 */
   var askDlg = document.getElementById('askDlg');
   var askOkBtn = document.getElementById('askOk');
   var askCancelBtn = document.getElementById('askCancel');
@@ -4855,6 +4964,24 @@ body[data-run="true"] #goalRounds{opacity:.45}
     HIST_LOADING = false;
     HIST_PAGE = [];
     pendingSwitchTo = '';
+    /* 对话区整块清空 = 之前那条「偷看后台会话」的请求不再有意义（它的回执回来
+       也没有对应内容可重画了）。不清会怎样：下一次普通的「加载更早」回执会被
+       错认成 peek 回执，把对话区整块换成另一个会话 —— 与 pendingSwitchTo 同理，
+       这类「等某条回执」的锁必须跟着清屏一起复位。 */
+    pendingPeek = '';
+    /* P07：路由键与「当前对话区」同生命周期 —— 对话区被清空 = 界面不再认同
+       屏幕上那一段属于某条连接，`CUR_CID` 必须一起作废（留着它会把「上一条
+       连接」当成自己，那条连接后来发来的事件反而被当成自己的画进来）。
+       清成 '' 之后的窗口里 `bgParkForeign` 退回按会话名判断（见那里），
+       所以不会出现「谁的事件都进不来」的死区；下一条 initialize /
+       session/result 到达时它会被重新填上。
+       ⚠ `/cd`、`/rm`、`/exit` 这些路径也会走到这里，而它们**不换连接** ——
+       调用方在重置之后要立刻把 cid 补回来（见 applyCommandResult 里那句
+       `if (!CUR_CID) CUR_CID = prevCid`），否则当前连接自己的事件会被当成别人的。 */
+    CUR_CID = '';
+    /* 偷看态的路由键同理：清屏之后那条 peek 回执已经没有对应内容可重画，
+       cid 留着只会让后续请求继续打进那条后台连接。 */
+    peekedCid = '';
     lastSentText = '';
     lastOfflineSend = { text: '', ts: 0 };
     lastSentMaybeAccepted = false;
@@ -8339,6 +8466,24 @@ body[data-run="true"] #goalRounds{opacity:.45}
   // 后端因截断没给的会话条数（只给计数，不给内容），「展开其余 N 条」要用
   var SESS_HIDDEN = 0;
   var CUR = String((DEMO && DEMO.current) || '');
+  /**
+   * 界面此刻所挂的那条连接的标识（宿主分配的 `cid`，永不为空、终生不变）。
+   *
+   * 为什么不能拿会话名 `CUR` 当路由键（P07 的 P0 就是它）：
+   *   · 游离态（未保存）的会话名是 `''` —— 两条连接因此同键，
+   *     于是「未保存对话里让 AI 干活 → 点新建 → 旧连接的 stream/delta 全部
+   *     原样画进新对话」，用户的工作内容串台；
+   *   · 自动命名 / `/save` / `/cd` / rename / merge 都会改名字；
+   *   · 两条连接可能同名。
+   * `cid` 一个都不沾：宿主在 spawn 时分配一次，改名、合并、撞名都不影响它。
+   *
+   * 来源（三条，缺一条就有窗口期）：
+   *   · `session/result`（sessionSwitch/New/Explore/Done 成功）→ 取回执里的 `p.cid`
+   *   · `initialize` 带 cid → 同步
+   *   · `resetConversationDom()` → 清空（与 CUR 一致的生命周期）
+   * 空串 = 「还不知道自己在哪条连接上」，此时退回按会话名判断（老宿主兼容）。
+   */
+  var CUR_CID = '';
   // 用户点了「展开」后置 true：真实态发 session/list{all:true}，模拟态直接全显示
   var SHOW_ALL = false;
   /* 哪些父会话的分支在抽屉里展开着（key = 父会话名）。
@@ -8353,6 +8498,454 @@ body[data-run="true"] #goalRounds{opacity:.45}
      关掉抽屉时清空：换了时点再看，仍希望一眼看到自己在哪。 */
   var MANUAL_COLLAPSED = {};
 
+  /* ---------- 后台会话状态（P02 的 bg/status + 事件的 sess 字段） ----------
+     三件事都靠这几个表：① 列表里的状态点 ② 后台事件不混进当前对话区
+     ③ 点回后台会话时把攒下来的过程重放出来。 */
+  /** 会话名 → 'running' | 'waiting' | 'done' | 'error'。
+   *  'idle' **不入表**：键不存在即空闲（比存一堆 idle 少一层判断，行为一样）。 */
+  var BG_STATUS = {};
+  /** 会话名 → bg/status 里的 turnActive。它是「在跑」的第二个信号：
+   *  一个会话同时 status:'done' 和 turnActive:true 时显示 running（见 bgFlags）。 */
+  var BG_TURN = {};
+  /** 会话名 → 它在后台期间产生、还没重放进对话区的事件（按到达顺序）。
+   *  **P07 起按 `cid` 命名**（老宿主不带 cid 时才退回按会话名，见 bgParkForeign）。
+   *  按会话名分会怎样：游离态下所有连接都叫 `''`，两条连接的事件挤进同一个桶，
+   *  重放时必然串台。 */
+  var BG_FEED = {};
+  /** 桶键（cid / 老宿主的会话名）→ 因超过 BG_FEED_MAX 被丢掉的最旧事件条数。 */
+  var BG_FEED_DROPPED = {};
+  /** 会话名 → 它那条连接的 `cid`（从 bg/status 的 items/incremental 里学）。
+   *  只用于「点开后台会话时发哪个 cid」—— 会话名会变，cid 不会。 */
+  var BG_CID = {};
+  /** 每个会话最多攒多少条。4000 条 ≈ 一整轮长任务的全部 delta，
+   *  再多就是内存与重放耗时的问题，不是信息量的问题。 */
+  var BG_FEED_MAX = 4000;
+  /** 已发出、正在等回执的「偷看后台会话」目标名（见 applyHistoryPage）。
+   *  为什么用 webview 侧的变量而不是回执里的标记字段：我们发出去的
+   *  mode:'peek' 宿主会原样转给后端，后端不认识就丢，回执里不保证带回来
+   *  （详见 design/P03.report.md 的方案说明）。 */
+  var pendingPeek = '';
+  /**
+   * 「当前显示的会话是偷看进来的」——它的名字（空串 = 不是）。
+   *
+   * 为什么需要它：偷看**不碰宿主的主连接**，所以宿主那边「界面此刻在哪个会话」
+   * 仍然停在上一个会话上。而 `chat/send`、`cancel`、`confirm/reply` 这些请求
+   * 宿主是按「界面当前会话」找连接的（src/extension.js 的 resolveRoute）——
+   * 不给它一个明确的 sess，用户偷看 A 之后打的那句话会被打进 B 的上下文里。
+   * 所以这个标记非空时，出去的会话级请求一律带上 `params.sess`（见 post）。
+   * 真正的会话切换回执到了（宿主把主连接挪过去）就清掉它。
+   */
+  var peekedCur = '';
+  /**
+   * 「当前显示的会话是偷看进来的」——它那条连接的 cid（空串 = 不知道/不是）。
+   *
+   * P07：真正发出去的路由键是它（`postParams` 补 `params.cid`）。
+   * 为什么不用 `peekedCur`（会话名）：cid 唯一、不受改名影响，
+   * 而且**游离态下不会撞车**（两个未保存对话的会话名都是 `''`，
+   * 用会话名指路会把请求打进另一条连接，正是 P07 要修的串台）。
+   * `peekedCur` 保留：它还被「删掉的是不是正在偷看的那条」那条判据用着。
+   */
+  var peekedCid = '';
+  /** 后台期间值得攒下来重放的事件类型（其余同族事件只丢不攒：攒了也重放不出来）。 */
+  var BG_FEED_TYPES = {
+    'turn/begin': 1, 'turn/end': 1, 'stream/delta': 1,
+    /* 注：协议里真实的事件名是 thinking/begin，任务书写的 thinking/start
+       在源码里不存在（dispatchServerMessage 的 case 就是 thinking/begin）。 */
+    'thinking/begin': 1, 'thinking/delta': 1, 'thinking/end': 1,
+    'tool/call': 1, 'tool/result': 1, 'notice': 1,
+    'insert/consumed': 1, 'queue/consumed': 1, 'stats': 1
+  };
+  /** 其余会往对话区画东西的事件：属于别的会话时**直接丢**（不攒也不画）。
+   *  不在这两张表里的消息（session/list、session/result、history/result、
+   *  chat/result、ui/* 回执……）不参与路由 —— 它们是请求回执，不属于某个会话，
+   *  吞掉会让会话列表、停止按钮回执这些与后台会话无关的东西一起失灵。 */
+  var BG_DROP_TYPES = {
+    'tool/call_delta': 1, 'todo/update': 1,
+    'verify/start': 1, 'verify/result': 1,
+    'compress/begin': 1, 'compress/end': 1, 'compress/result': 1,
+    'bg/submit': 1, 'confirm/request': 1, 'confirm/result': 1,
+    'insert/queued': 1, 'insert/updated': 1,
+    'queue/queued': 1, 'queue/updated': 1,
+    'error': 1
+  };
+
+  /**
+   * 会话状态的四态优先级（照抄 dsh `Rows.tsx` 的 sessionStatuses 顺序）：
+   *   waiting（在等你确认/回答）> running（后台还在跑）
+   *   > done（跑完了你还没回来看）| error（这一轮出错）> idle（不画）
+   * done 与 error 在 dsh 里是同一档 —— 一个会话只可能有一个状态，二者不会
+   * 同时成立；这里按任务书那行的书写顺序判定，不另发明优先级。
+   * @param {Object} o `{waiting, running, done, error}` 四个布尔
+   * @returns {string} 'waiting' | 'running' | 'done' | 'error' | 'idle'
+   */
+  function sessionStatuses(o){
+    var x = o || {};
+    if (x.waiting) return 'waiting';
+    if (x.running) return 'running';
+    if (x.done) return 'done';
+    if (x.error) return 'error';
+    return 'idle';
+  }
+
+  /**
+   * 「未保存对话」在会话列表里的**行名前缀** —— 与宿主 `src/extension.js` 的
+   * `LIVE_NAME_PREFIX` **必须逐字相同**（都是 `'\u0001unsaved:'`）。
+   *
+   * 宿主把「池里有活连接、磁盘上还没有」的会话合成一行塞进 session/list 的
+   * groups 里，未命名连接的那一行用它自己的 cid 当后缀（`\u0001unsaved:c3`），
+   * 于是两条未保存对话是两个不同的行（`data-name` 是行的身份，空串会让
+   * 它们挤成一行）。
+   *
+   * 为什么是 U+0001：真实会话名最终是磁盘上的文件名，用户敲不出这个字符，
+   * 所以绝不可能撞名；而 `\u0000` 会被 HTML 解析器换成 U+FFFD（写进去、
+   * 读出来就不是同一个串），不能用。
+   * @type {string}
+   */
+  var LIVE_NAME_PREFIX = '\u0001unsaved:';
+  /** 未保存行在界面上的显示文案（宿主的 LIVE_UNSAVED_LABEL 同值，仅作说明用） */
+  var LIVE_UNSAVED_LABEL = '未保存对话';
+
+  /** 这个行名是不是「池里有活连接、磁盘上还没有」的合成行（占位名）。 */
+  function isLiveName(name){
+    return typeof name === 'string' && name.indexOf(LIVE_NAME_PREFIX) === 0;
+  }
+
+  /** 行名 → 显示文案：占位名换成「未保存对话」，真实会话名原样返回。 */
+  function sessShownName(name){
+    return isLiveName(name) ? LIVE_UNSAVED_LABEL : name;
+  }
+
+  /**
+   * 会话名 → 后台状态表里的**键**。
+   *
+   * 有名的一律用名字（与既有 BG_STATUS 语义完全一致）；未命名连接的会话名是
+   * 空串，两条未命名连接会同键、彼此覆盖 —— 用 cid 造一个唯一键，正好等于
+   * 宿主给那一行的行名（见上面的 LIVE_NAME_PREFIX）。
+   * 空串 sess 因此**不会**被当成「没有会话」丢弃：bg/status 的增量与全量
+   * 两种形态都走这里取键（P08 现象 1 里「点得进去」的前提）。
+   * @param {string} sess bg/status 里的 sess（可能是空串）
+   * @param {string} cid bg/status 里的 cid
+   * @returns {string} 空串 = 这条无法定位（没有名字也没有 cid）
+   */
+  function bgKeyOf(sess, cid){
+    if (sess) return sess;
+    return cid ? (LIVE_NAME_PREFIX + cid) : '';
+  }
+
+  /** 某个会话此刻的状态标志：BG_STATUS 的字符串 + BG_TURN 的 turnActive 合成。 */
+  function bgFlags(name){
+    var st = BG_STATUS[name] || 'idle';
+    return {
+      waiting: st === 'waiting',
+      // turnActive 也算「在跑」：同时 done + turnActive 时显示 running 不是 done
+      // （任务书给的例子，与 dsh「活动优先于完成提醒」同一判据）。
+      running: st === 'running' || (!!BG_TURN[name] && st !== 'waiting'),
+      done: st === 'done',
+      error: st === 'error'
+    };
+  }
+
+  /** 这个会话在池里**有没有一条活连接**（= 点它要不要走 peek 的判据）。
+   *
+   *  判据是「BG_STATUS 里有这条记录且不是 idle」，**不是**「正在跑」。
+   *  为什么把 done / error 也算进来（缺陷 2）：后端的自动保存有 token 阈值
+   *  （`会话.自动保存Token量`），没到阈值时轮末**根本不写会话文件** —— 一个
+   *  刚跑完的后台会话，磁盘上没有它的最新内容，内容还在那条连接的内存里。
+   *  走 sessionSwitch 只能拿到磁盘历史（adoptSessionSwitch 用的是 initialize
+   *  快照里的 session.messages），用户点进去看到一片空白对话区。
+   *  而 peek 打的是那条连接自己的 session/history（不带 name = 取它内存里的
+   *  当前会话），拿到的是真的内容。done / error 的连接同样还活着，peek 打得通。
+   *
+   *  连接真的没了（进程退出 / 池满被回收 / 反向通道不支持）时 peek 会失败，
+   *  enterSess → peekBackground 已有 fallback 退回 sessionSwitch，不会点了没反应。
+   *  idle 不入表（见 BG_STATUS 注释），所以「表里有记录」≈「池里有活连接」。 */
+  function bgBusy(name){
+    var st = BG_STATUS[name];
+    return st !== undefined && st !== 'idle';
+  }
+
+  /** 8 个外圈格子（2px 像素，落在 10px 的 3×3 矩阵上），从左上顺时针。 */
+  var BG_MATRIX_CELLS = [[0, 0], [4, 0], [8, 0], [8, 4], [8, 8], [4, 8], [0, 8], [0, 4]];
+  /** 四态的中文状态词（只给读屏；idle 没有词，因为那时什么都不画）。 */
+  var BG_STATUS_WORDS = {
+    running: '后台运行中', waiting: '等待确认',
+    done: '后台已完成', error: '出错'
+  };
+  /* 状态 → 标记上的 data-state。waiting 的**视觉**在 dsh 里叫 `warning`
+     （StateDot 的四态是 done / warning / ongoing / error，琥珀色那一档就是
+     warning）——照抄 dsh 的取值，不自己发明 `data-state="waiting"`。 */
+  var BG_DOM_STATE = { waiting: 'warning', done: 'done', error: 'error' };
+
+  /** 运行中的蓝色像素追逐（dsh StateDot 的 ongoing）。延迟在 CSS 的 :nth-child 里。 */
+  function bgMatrixHtml(){
+    var out = '<svg class="smatrix" data-state="ongoing" width="10" height="10"' +
+      ' viewBox="0 0 10 10" shape-rendering="crispEdges" aria-hidden="true">';
+    for (var i = 0; i < BG_MATRIX_CELLS.length; i++) {
+      out += '<rect class="scell" x="' + BG_MATRIX_CELLS[i][0] +
+        '" y="' + BG_MATRIX_CELLS[i][1] + '" width="2" height="2"></rect>';
+    }
+    return out + '</svg>';
+  }
+
+  /**
+   * 会话行里那个 16px 状态槽的 HTML（插在会话名之前）。
+   * idle 时槽位是空的但**照样输出**，否则空闲行会往左缩 16px。
+   * @param {string} name 会话全名（子会话是 `父/子`）
+   * @returns {string} HTML
+   */
+  function bgSlotHtml(name){
+    var st = sessionStatuses(bgFlags(name));
+    var inner = '';
+    if (st === 'running') inner = bgMatrixHtml();
+    else if (st !== 'idle') {
+      inner = '<span class="sdot" data-state="' + (BG_DOM_STATE[st] || st) +
+        '" aria-hidden="true"></span>';
+    }
+    var word = BG_STATUS_WORDS[st] || '';
+    return '<span class="slot"' + (st === 'idle' ? '' : ' data-bg="' + st + '"') + '>' +
+      inner + (word ? '<span class="vh">' + word + '</span>' : '') + '</span>';
+  }
+
+  /**
+   * 你切进某个会话 = 「你回来看了」，它的「后台已完成 / 出错」提醒消失
+   * （dsh 的 completedNotifications 语义）。
+   * running / waiting **不清**：那是它此刻的真实状态，清了列表上就看不见
+   * 它还在跑、还在等你确认 —— 提醒可以消，事实不能改。
+   *
+   * P08：**状态权威是池子**（`bg-pool` 的 pin / setCurrent / markSeen 会把
+   * done / error 改回 idle 并广播下来）。这里的本地清理保留，作用只有一个：
+   * 让重绘**立刻**生效，不必等那一条 bg/status 增量回来。
+   * 另外记一笔 BG_SEEN（见那个变量）：本地清掉之后，万一还有一条**陈旧**的
+   * 全量快照（sendBgSnapshot 在切换/新建/删除时都会发）带着 done 回来，
+   * 不许它把绿点重新点亮 —— 旧版正是在这里复活的。
+   */
+  function clearBgNotice(name){
+    if (!name) return;
+    var st = BG_STATUS[name];
+    if (st === 'done' || st === 'error') {
+      delete BG_STATUS[name];
+      delete BG_TURN[name];
+    }
+    /* 「已看过」**无条件**记一笔，不看上面那个 st。
+       为什么不能只在 st 是 done/error 时记（这条实测踩过）：宿主收到 peek 请求后
+       是**先** markSeen（池子 done→idle，立刻推一条 idle 增量）、**再**回
+       history/result；等 webview 走到这里时，那条 idle 增量已经把 BG_STATUS 清了，
+       st 读到 undefined —— 只在 st 命中时记账就会漏，随后一条还在路上的陈旧全量
+       快照（sendBgSnapshot 在切换/新建/删除时都会发）把绿点又点亮。
+       记这一笔的代价只是多一个键；漏记的代价是绿点永远复活不了。
+       解除由 bgNoticeSeen 负责：该连接重新 running / waiting 时清掉。 */
+    var seenKey = bgSeenKey(name);
+    if (seenKey) BG_SEEN[seenKey] = true;
+  }
+
+  /**
+   * 「这个会话的完成提醒已经被用户消费过」的集合。
+   *
+   * 键 = cid（老宿主没有 cid 时退回会话名）；值恒为 true。
+   * 它**不是**状态的第二份副本，只挡一件事：清掉之后的**陈旧全量快照**。
+   * 为什么必须有它：`sendBgSnapshot()` 会把池子的全量 items 原样推下来，
+   * 而 webview 收到全量是「整个替换 BG_STATUS」。池子那边虽然已经在用户
+   * 进来看时把 done 改成了 idle（P08 的修法），但快照可能已经在路上
+   * （或者来自另一条还没收到增量的路径）—— 没有这道闸，绿点会闪回来。
+   * 什么时候解除：该连接**又开始跑**（running / waiting）或结束等待
+   * （confirm/result 回到 running）时清掉，下一轮的 done 照常亮。
+   * @type {Object}
+   */
+  var BG_SEEN = {};
+
+  /** 「已看过」集合的键：优先 cid（唯一、不受改名影响），老宿主退回会话名。 */
+  function bgSeenKey(name){
+    return BG_CID[name] || name;
+  }
+
+  /** name 在抽屉数据里是不是某个父会话的子会话（peek 回执不带 isChild 时用）。 */
+  function bgIsChildName(name){
+    for (var i = 0; i < SESS.length; i++) {
+      var kids = SESS[i].children || [];
+      for (var k = 0; k < kids.length; k++) {
+        if (SESS[i].name + '/' + kids[k].name === name) return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * 收到 bg/status（P02 的新通知）。两种形态，字段名按协议逐字读：
+   *   增量 {"sess":"alpha","status":"done","turnActive":false,"activeCount":2}
+   *   全量 {"current":"beta","activeCount":2,"items":[{"sess":"alpha",…},…]}
+   * 处理完立刻重绘列表：状态点只有这一个数据源，没有第二份状态。
+   *
+   * P08 两处要点：
+   *   ① 键走 `bgKeyOf`：未命名连接的 sess 是空串，用 cid 造键才唯一，
+   *      也才不会被「没有 sess 就早退」那条判据把 running 丢掉
+   *      （空串 sess 的连接必须能在列表上显示蓝色 running，且点得进去）。
+   *   ② done / error 若已在 BG_SEEN 里（用户看过并清过了），跳过不写回 ——
+   *      挡住陈旧全量快照把绿点复活。
+   */
+  function applyBgStatus(p){
+    if (!p) return;
+    var items = Array.isArray(p.items) ? p.items : null;
+    var sess = (typeof p.sess === 'string') ? p.sess : '';
+    var cid = (typeof p.cid === 'string') ? p.cid : '';
+    // 两种形态都对不上：不改、不重绘。注意 cid 也算「对得上」——
+    // 未命名连接的增量形态就是 sess:'' + cid:'c1'。
+    if (!items && !sess && !cid) return;
+    if (items) {
+      /* 全量快照 = 整个替换，不是合并。合并的话已经结束/消失的会话会永远挂着点。 */
+      BG_STATUS = {};
+      BG_TURN = {};
+      /* P07：名字 → cid 的映射也跟着整个替换。不替换的后果很隐蔽：
+         一个会话被删掉重建之后，列表里名字还叫旧的、cid 已经换了，
+         点它会把请求打进一条已经死掉的连接（回退到默认路由 → 打给当前连接 →
+         等于在别人的上下文里发消息）。 */
+      BG_CID = {};
+      items.forEach(function(it){
+        if (!it) return;
+        var s = (typeof it.sess === 'string') ? it.sess : '';
+        var c = (typeof it.cid === 'string') ? it.cid : '';
+        var key = bgKeyOf(s, c);
+        if (!key) return;                 // 既没名字也没 cid：定位不了
+        if (c) BG_CID[key] = c;
+        var st = String(it.status || '');
+        if (!st || st === 'idle') return; // idle 不入表（见 BG_STATUS 注释）
+        if (bgNoticeSeen(key, c, st)) return; // 用户看过的 done/error 不再点亮（P08）
+        BG_STATUS[key] = st;
+        BG_TURN[key] = !!it.turnActive;
+      });
+    } else {
+      var key2 = bgKeyOf(sess, cid);
+      if (!key2) return;
+      if (cid) BG_CID[key2] = cid;
+      var st2 = String(p.status || '');
+      if (!st2 || st2 === 'idle') {
+        delete BG_STATUS[key2];
+        delete BG_TURN[key2];
+      } else if (!bgNoticeSeen(key2, cid, st2)) {
+        BG_STATUS[key2] = st2;
+        BG_TURN[key2] = !!p.turnActive;
+      }
+    }
+    renderSessions();
+  }
+
+  /**
+   * 这条状态是不是「用户已经消费过的提醒」——是就不写进 BG_STATUS。
+   *
+   * 只拦 done / error（那两档的语义是「你还没回来看」）；running / waiting
+   * 是客观事实，永远照写，并顺手把「已看过」标记解除：新一轮跑起来了，
+   * 这一轮的 done 当然要重新提醒（不清的话那条会话从此再也不会有绿点）。
+   * @param {string} key BG_STATUS 的键
+   * @param {string} cid 这条连接标识（空串则退回键本身）
+   * @param {string} next 这次要写的状态
+   * @returns {boolean} true = 跳过不写
+   */
+  function bgNoticeSeen(key, cid, next){
+    var seenKey = cid || key;
+    if (next === 'running' || next === 'waiting') {
+      delete BG_SEEN[seenKey];
+      return false;
+    }
+    if (next === 'done' || next === 'error') {
+      return !!BG_SEEN[seenKey];
+    }
+    return false;
+  }
+
+  /**
+   * 「这条事件是不是别的连接的」——是就吃掉并返回 true。
+   *
+   * **P07 的判据（唯一权威）：`params.cid` 是非空字符串且不等于 `CUR_CID`。**
+   *   · cid 有、且 === CUR_CID → 就是当前这条连接 → 原路径
+   *   · cid 有、且 !== CUR_CID → 别的连接 → 该攒的攒进 BG_FEED[cid]、该丢的丢
+   *   · cid 缺省（老后端/老宿主）→ 退回原来的 `sess` 判据（保留兼容，见下）
+   *   · CUR_CID 空（界面还不知道自己挂在哪条上：刚重开面板、还没收到
+   *     initialize/session/result）→ 同样退回 sess 判据
+   *     （否则「不知道」会被当成「谁都不是」，当前连接自己的事件会被全丢掉）
+   *
+   * 老 `sess` 判据（仅当上面拿不到 cid 时使用）：
+   *   sess 是非空字符串且不等于 CUR → 别的会话。
+   *   **`sess === ''` 不再代表广播**：那只是「未保存」，P07 之后只要 cid
+   *   不匹配就隔离；而一旦整条链路都没有 cid（老宿主），也只能退回旧行为。
+   */
+  function bgParkForeign(msg){
+    var p = msg.params || {};
+    var t = msg.type;
+    var isFeed = Object.prototype.hasOwnProperty.call(BG_FEED_TYPES, t);
+    var isDrop = Object.prototype.hasOwnProperty.call(BG_DROP_TYPES, t);
+    if (!isFeed && !isDrop) return false;   // 不是会话事件（各种回执）：不参与路由
+    var cid = (typeof p.cid === 'string') ? p.cid : '';
+    var bucket;
+    var foreign;
+    if (cid && CUR_CID) {
+      foreign = cid !== CUR_CID;
+      bucket = cid;
+    } else {
+      var sess = (typeof p.sess === 'string') ? p.sess : '';
+      foreign = !!sess && sess !== CUR;
+      bucket = sess;
+    }
+    if (!foreign) return false;
+    if (!isFeed) return true;               // 同族但攒不了：丢
+    var box = BG_FEED[bucket] || (BG_FEED[bucket] = []);
+    box.push({ type: t, params: p });
+    if (box.length > BG_FEED_MAX) {
+      box.shift();
+      BG_FEED_DROPPED[bucket] = (BG_FEED_DROPPED[bucket] | 0) + 1;
+    }
+    return true;
+  }
+
+  /**
+   * 把「后台期间攒下的事件」按顺序重放进对话区。
+   *
+   * 复用实时路径的同一批渲染函数（turnBegin / appendStream / addToolRow …），
+   * 不另写渲染器：重放出来的 DOM 与当时在旁边看着时长得一样，样式、折叠、
+   * 工具卡片的行为全都自动一致。重放前先插一行说明，否则这一串会被当成
+   * 刚刚发生的事（尤其是 turn/begin 之后又跟着一屏旧正文）。
+   *
+   * P07：桶键是 **cid**（`BG_FEED[cid]`），会话名只用来读状态点（bgBusy）。
+   * 重放不走 `dispatchServerMessage` —— 它直接调那几个渲染函数，
+   * 所以**不会二次 park**（turnBegin / appendStream / addToolRow / showNotice /
+   * applyStats 都只碰 DOM 与局部变量，没有一个会回头调 dispatch）。
+   * @param {string} key 桶键（通常是 cid；老宿主退回会话名）
+   * @param {string} [name] 会话名，只用于收口「运行中」标记
+   */
+  function replayBgFeed(key, name){
+    var feed = BG_FEED[key] || [];
+    var dropped = BG_FEED_DROPPED[key] | 0;
+    delete BG_FEED[key];
+    delete BG_FEED_DROPPED[key];
+    if (!feed.length && !dropped) return;
+    var label = name || key;
+    sysLine('·', '后台运行期间的进度', '');
+    if (dropped > 0) {
+      sysLine('⚠', '后台期间有 ' + dropped + ' 段内容未能保留', '', 'err');
+    }
+    for (var i = 0; i < feed.length; i++) {
+      var m = feed[i];
+      var q = m.params || {};
+      switch (m.type) {
+        case 'turn/begin': turnBegin(q); break;
+        case 'turn/end': turnEnd(q); break;
+        case 'stream/delta': appendStream(q); break;
+        case 'thinking/begin': beginThink(); break;
+        case 'thinking/delta': appendThink(q); break;
+        case 'thinking/end': endThink(q); break;
+        case 'tool/call': addToolRow(q); break;
+        case 'tool/result': finishTool(q); break;
+        case 'notice': showNotice(q); break;
+        case 'insert/consumed': onInsertConsumed(q); break;
+        case 'queue/consumed': onQueueConsumed(q); break;
+        case 'stats': applyStats(q); break;
+      }
+    }
+    /* 重放完按 bg/status 的**当前**状态收口「运行中」标记：缓冲里的最后一条可能是
+       turn/begin（那一轮当时还在跑），也可能因为超上限被截断而丢了 turn/end。
+       不收口会怎样：明明已经跑完的会话，界面还亮着停止按钮，点下去没得停。 */
+    body.setAttribute('data-run', bgBusy(label) ? 'true' : 'false');
+    scrollBottom(true);
+  }
+
   function sessMeta(s){
     return s.time || '';
   }
@@ -8364,13 +8957,28 @@ body[data-run="true"] #goalRounds{opacity:.45}
     var out = '<div class="dw-item' + (o.sub ? ' dw-sub' : '') +
       '" data-name="' + esc(fullName) + '"' +
       (o.cur ? ' data-cur="true"' : '') +
-      (o.ghost ? ' data-ghost="true"' : '') + '>';
+      (o.ghost ? ' data-ghost="true"' : '') +
+      // P08：这一行背后有一条**活连接**。data-live-cid 给点击路径用 ——
+      // 未保存行的行名是占位名（不是会话名），只有 cid 能指到它那条连接；
+      // 而且占位名要能原样穿过 data-name（转义、DOM 往返）才靠得住，
+      // 直接带上 cid 就绕开了那一整类问题。
+      (o.liveCid ? ' data-live-cid="' + esc(o.liveCid) + '"' : '') +
+      (o.liveOnly ? ' data-live-only="true"' : '') + '>';
     // title 给完整名字：249px 里长名字一律省略号，hover 出来的「改名/删除」
     // 又浮在右端盖住一截，靠原生 tooltip 才能读全（省掉一次点进去再退出来）
     // 子会话条目只显示子会话名本身：缩进已经表明从属关系，
     // 再挂一遍「父/子」全路径在 249px 里只剩几个字。data-name 仍是全路径。
-    var shownName = o.sub ? String(fullName).split('/').slice(1).join('/') : fullName;
-    out += '<span class="n" data-tip="' + esc(fullName) + '">' + esc(shownName) + '</span>';
+    /* P08：未保存行（宿主补的活连接行）显示成「未保存对话」，
+       而不是那串内部占位名（`\u0001unsaved:c3` —— 那是行的身份，不是给看的字）。
+       字号/颜色沿用同一套 .n 样式，不特殊化成"警告"外观：它就是一条普通会话。 */
+    var shownName = o.sub ? String(fullName).split('/').slice(1).join('/') : sessShownName(fullName);
+    // tooltip 仍给**完整路径**（子会话 `父/子` 也是全路径，与改动前一致）；
+    // 只有占位名例外 —— 内部名不该出现在 hover 提示里。
+    var tipName = isLiveName(fullName) ? shownName : fullName;
+    /* 状态槽（16px，父会话行与 .dw-sub 子会话行都有）：插在会话名**之前**。
+       idle 时不画东西但槽位仍在，行内左对齐才不会因为状态变化而错位。 */
+    out += bgSlotHtml(fullName);
+    out += '<span class="n" data-tip="' + esc(tipName) + '">' + esc(shownName) + '</span>';
     // 有子会话才出现的展开标记：点它展开/收起该会话的分支，不影响「点整行进会话」。
     // 不显示的话（改动前）分支在列表里完全没有入口，用户只能记得敲 /ls --all。
     if (o.branchCount) {
@@ -8425,7 +9033,13 @@ body[data-run="true"] #goalRounds{opacity:.45}
     shown.forEach(function(s){
       var kids = s.children || [];
       html += itemHtml(s.name, sessMeta(s), {
-        cur: s.name === CUR, ghost: !!s.ghost, branchCount: kids.length
+        cur: s.name === CUR ||
+          // P08：未保存行（占位名）的「当前」判据只能靠 cid —— 它的真会话名
+          // 是空串，`CUR` 也是空串，按名字比永远比不出来。
+          (!!s.live && !!s.cid && s.cid === CUR_CID),
+        ghost: !!s.ghost, branchCount: kids.length,
+        liveCid: s.live ? s.cid : '',
+        liveOnly: !!s.liveOnly
       });
       if (kids.length && EXPANDED[s.name]) {
         kids.forEach(function(c){
@@ -8612,8 +9226,74 @@ body[data-run="true"] #goalRounds{opacity:.45}
     return c ? { root: root, child: c } : null;
   }
 
-  function enterSess(fullName, silent){
+  /**
+   * 在 SESS 里找一行（父会话或子会话，按 data-name 的全路径找）。
+   * P08：合成行的 `live` / `liveOnly` / `cid` 都要从这里读 —— 它们不进 DOM 属性，
+   * 只有数据里才有。
+   * @param {string} fullName 行名（可能是占位名）
+   * @returns {Object | null}
+   */
+  function sessRow(fullName){
+    var parts = String(fullName || '').split('/');
+    var root = SESS.filter(function(s){ return s.name === parts[0]; })[0];
+    if (!root) return null;
+    if (parts.length === 1) return root;
+    var kids = root.children || [];
+    for (var i = 0; i < kids.length; i++) {
+      if (kids[i].name === parts[1]) return kids[i];
+    }
+    return null;
+  }
+
+  function enterSess(fullName, silent, liveCid){
     if (REAL) {
+      var row = sessRow(fullName);
+      /* P08：这一行是不是「宿主补的活连接行」——
+           · 占位名（未保存对话）；
+           · 或者宿主标了 liveOnly（磁盘上没有这个会话文件）。
+         这两种**不能**走 sessionSwitch：后端只有磁盘，回过来就是
+         「会话不存在」，用户点了没反应。只能 peek（按 cid 取内存历史）。 */
+      var rowLiveCid = (typeof liveCid === 'string' && liveCid)
+        ? liveCid
+        : ((row && typeof row.cid === 'string') ? row.cid : '');
+      var liveOnly = isLiveName(fullName) || !!(row && row.liveOnly);
+      /* ①「这条会话在池里还有一条活连接」→ 只能偷看，不能切换。
+         「有活连接」包括已经跑完的 done / error：后端的自动保存有 token 阈值，
+         没到阈值的会话轮末不写文件，磁盘上是空的 —— 切过去（sessionSwitch）
+         只会拿到磁盘历史，用户看到的是一片空白对话区（缺陷 2）。peek 打给
+         那条连接自己，拿的是它内存里的当前会话，才是「切回来看完整过程」。
+         至于 running / waiting，走 sessionSwitch 还有两件坏事同时发生：
+           · 那个请求打给**主连接**，主连接的上下文被切到目标会话上去；
+           · 目标会话其实归另一个后台连接，切过去会触发那个连接的后端
+             先掐断正在跑的这一轮（_settle_before_context_change）——
+             用户只是想在列表里看一眼，结果把它杀了。
+         所以这里只读地要一份它的历史（sessionHistory + sess/cid），
+         回执到了再整块重画（见 applyHistoryPage 的 pendingPeek 分支）。 */
+      if (liveOnly || bgBusy(fullName)) {
+        if (pendingPeek === fullName) return true;   // 连点：一条请求就够
+        /* 真会话名 vs 占位名：占位名是行的身份，**绝不能**当会话名发给后端
+           （后端会回「会话不存在」，或更糟：按名字匹配到别的会话）。
+           所以没 cid 时宁可不发，也不发一个假名字过去。 */
+        var peekCid = rowLiveCid || BG_CID[fullName] || '';
+        if (!peekCid && liveOnly) {
+          sysLine('✗', '读取会话失败', '这条连接已经不存在了（请刷新会话列表）', 'err');
+          scrollBottom();
+          return false;
+        }
+        pendingPeek = fullName;
+        /* 不带 name、带路由键：这条请求要顺着反向通道打到**它的那条连接**上。
+           带 name 是另一条语义（后端按名字去磁盘读文件），后台正在跑、还没落盘
+           的会话在磁盘上根本不存在，那样反而读不到。
+           P07：路由键优先用 **cid**（行上的 live cid / bg/status 学来的），
+           拿不到（老宿主）才退回会话名。
+           mode:'peek' 只是顺手带的自家标记（宿主/后端不认识会忽略），
+           回执靠上面的 pendingPeek 认领，不依赖它被带回来。 */
+        var peekParams = { mode: 'peek' };
+        if (peekCid) peekParams.cid = peekCid;
+        else peekParams.sess = fullName;
+        post('sessionHistory', peekParams);
+        return true;
+      }
       // 正在切往同一条会话时，连点不该再发一条。
       // 不拦会怎样（实测 20ms 内连点 2 次 = 2 条 sessionSwitch）：后端每条都要
       // 切上下文、前端每条都要清空重画一次，屏幕上闪两下。
@@ -8621,24 +9301,15 @@ body[data-run="true"] #goalRounds{opacity:.45}
       // 会话的历史」的合法操作（界面状态可能与后端不一致，比如刚压缩过），
       // 拦掉会让它永远刷不出来（实测 ui 回归「进入历史会话后显示真实消息」超时）。
       if (pendingSwitchTo === fullName) return true;
-      /* 正在回答时点别的会话 = 这一轮会被后端打断（agent_loop 换掉消息列表
-         前必须先 cancel，否则这一轮的正文和工具记录会串进新会话）。
-         原来只是往对话区补一行 warn、然后照切不误 —— 那一行在**抽屉里看不见**
-         （body[data-drawer=true] 时 .convo 是 display:none），用户点完发现
-         回答没了，以为是插件崩了（实测切换后 1ms 收到 cancelled）。
-         现在改成先问一句；点「取消」就什么都不做，连 pendingSwitchTo 都不占。 */
-      if (turnRunning() && fullName !== CUR) {
-        askInterrupt(
-          '切换到「' + fullName + '」？',
-          '会停止当前回答，内容仍在会话记录里。',
-          '停止并切换',
-          function(){
-            pendingSwitchTo = fullName;
-            post('sessionSwitch', { name: fullName });
-          }
-        );
-        return true;
-      }
+      /* 【P07 删掉了这里的问句分支】原来这里是：
+           if (turnRunning() && fullName !== CUR) { askInterrupt('切换到…？',
+             '会停止当前回答…', '停止并切换', …) }
+         删掉的理由（用户报障的现象 ①）：P02/P06 之后**切会话根本不打断任何
+         在跑的一轮** —— 目标会话在池里有自己的连接就复用（adoptSessionSwitch
+         连 session/switch 都不发），没连接就新开一条，请求压根打不到那条正在跑的
+         连接上。继续问「会停止当前回答」是在骗用户，而且它把用户的点击卡在
+         一个多余的模态框里。（`askInterrupt` 函数本身保留：`canForce` 那条
+         「强制丢弃这一轮」的岔路还在用它，见 applySessionResult。） */
       pendingSwitchTo = fullName;
       post('sessionSwitch', { name: fullName });
       return true;
@@ -9177,6 +9848,9 @@ body[data-run="true"] #goalRounds{opacity:.45}
     var item = e.target.closest('.dw-item');
     if (!item) return;
     var full = item.getAttribute('data-name');
+    // P08：未保存行的行名是占位名，指不到会话；发出去的请求必须带 cid。
+    // 从行上的属性直接取，避免依赖「占位名能不能原样穿过 DOM」。
+    var liveCid = item.getAttribute('data-live-cid') || '';
 
     // 分支展开/收起：优先于整行点击判断，否则点标记会顺带进会话。
     // 只改本地折叠状态并重绘，不发请求——子会话数据已经在 session/list 里。
@@ -9220,7 +9894,7 @@ body[data-run="true"] #goalRounds{opacity:.45}
       }
       return;
     }
-    enterSess(full);
+    enterSess(full, false, liveCid);
   });
 
   /* ---------- 会话行的右键菜单（改名 / 删除） ----------
@@ -9257,6 +9931,14 @@ body[data-run="true"] #goalRounds{opacity:.45}
   document.getElementById('sessList').addEventListener('contextmenu', function(e){
     var item = e.target.closest('.dw-item');
     if (!item) return;
+    /* P08：未保存行（宿主补的活连接行）没有磁盘文件，改名/删除发过去必然
+       报「会话不存在」。不给菜单，而不是给一个点了就报错的菜单。 */
+    if (item.getAttribute('data-live-only') === 'true' ||
+        isLiveName(item.getAttribute('data-name') || '')) {
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
     // 屏蔽宿主/浏览器自带的右键菜单，否则会盖在我们的菜单上
     e.preventDefault();
     e.stopPropagation();
@@ -9578,18 +10260,17 @@ body[data-run="true"] #goalRounds{opacity:.45}
       // 解锁点在 applySessionResult 的 sessionNew 分支。
       var btn = document.getElementById('newChatBtn');
       if (btn.getAttribute('data-pending') === 'true') return;
-      /* 正在回答中点「新建对话」= 这一轮被后端 cancel（同 enterSess）。
-         这个按钮就在抽屉底部，也是误触高发区：用户想找「保存当前为…」
-         时不慎点到的可能性比切会话还高。 */
-      if (turnRunning()) {
-        askInterrupt(
-          '新建对话？',
-          '会停止当前回答，内容仍在会话记录里。',
-          '停止并新建',
-          function(){ doNewChatRaw(); }
-        );
-        return;
-      }
+      /* 【P07 删掉了这里的问句分支】原来这里是：
+           if (turnRunning()) { askInterrupt('新建对话？','会停止当前回答…',
+             '停止并新建', function(){ doNewChatRaw(); }) }
+         删掉的理由（用户报障的现象 ①，用户原话「这个弹窗是多余且错误的」）：
+         P02/P06 之后新建对话**不打断任何在跑的一轮** —— 主连接在跑时
+         resolveRoute('sessionNew') 会另起一条游离连接，旧的那条照旧跑完。
+         继续问「会停止当前回答」既多余又在骗人。
+         注意：**新建对话仍可能让「刚被切走的那个会话」被打断**（后台满 8 条时
+         `_demote` 会 cancel 它自己，见 bg-pool.js），但那条路径的提示由池子
+         用一行 notice 说（「后台已满 8 个，刚切走的那个会话这一轮已停止」），
+         不需要在这里先问一次 —— 用户没法在那个时刻做出更好的选择。 */
       doNewChatRaw();
       return;
     }
@@ -9601,7 +10282,9 @@ body[data-run="true"] #goalRounds{opacity:.45}
     sysLine('＋', '已新建对话', '上下文已清空');
   }
 
-  /** 真正发出 sessionNew（确认之后走这里，避免在 askInterrupt 里递归 doNewChat）
+  /** 真正发出 sessionNew（P07 之前它只被 askInterrupt 的确认回调调用，
+   *  现在 doNewChat 直接调；仍留着这个包装是因为 applySessionResult 的
+   *  canForce 分支要带 extra 参数复用同一条出口）
    *  @param {Object} [extra] 附加参数（force:true = 用户已同意丢弃未完成的结果） */
   function doNewChatRaw(extra){
     var btn = document.getElementById('newChatBtn');
@@ -14375,7 +15058,13 @@ body[data-run="true"] #goalRounds{opacity:.45}
     // 于是工作目录永远停在模板占位，连「复制路径」都复制不出东西。
     // 现在整段去掉，不再有死代码去改一个不存在的节点。
 
-    SESS = [];
+    /* P08 实测：这里**不能**清空会话列表。
+       initialize 不带 groups（它只说「我这条连接此刻在哪个会话」），清掉 SESS 就等于
+       把抽屉变成一张空表，要等下一条 session/list 才填回来 —— 而中间这段时间
+       用户打开抽屉看到的是「还没有已保存的对话」，连那些正在后台干活的未保存对话
+       一起消失。宿主在每次 initialize 之后都会紧跟一次 refreshSessions（session/list），
+       列表以那一份为准；这里保留旧内容只是「短暂显示旧值」，比闪成空白好得多。
+       演示态的清空另有其处（webview 就绪时 if (DEMO) 那段），那才是它该管的事。 */
     // 后端 session.current 为 null 表示游离态（还没 /save），必须清空而不是沿用模拟名
     var prevCUR = CUR;
     CUR = String(session.current || '');
@@ -14397,6 +15086,12 @@ body[data-run="true"] #goalRounds{opacity:.45}
       // 内容没有真的丢：还在会话文件里，从抽屉能点回去。一行说清即可。
       if (prevCUR) sysLine('·', '上下文已清空', '上一段仍在会话「' + prevCUR + '」');
     }
+    /* P07：握手快照带 cid 时同步「界面挂在哪条连接上」。
+       必须放在上面那个 resetConversationDom 之后 —— 它会清 CUR_CID，
+       先写后清等于没写（而这条 initialize 正是重开面板后**唯一**能拿到
+       「我是谁」的途径，写丢了就退回按会话名判断，串台入口回来一半）。
+       cid 缺省（老宿主）→ 保持原值，不覆盖。 */
+    if (typeof p.cid === 'string' && p.cid) CUR_CID = p.cid;
     renderSessions();
 
     // 重载窗口/重开面板后 webview 是全新的，对话区空白。后端在
@@ -14663,6 +15358,15 @@ body[data-run="true"] #goalRounds{opacity:.45}
       }
       sessListErrLine = sysLine('✗', '读取会话列表失败', String(p.error).slice(0, 200), 'err');
       scrollBottom();
+      /* P08：读失败且**一条都没读到**时，绝不能拿它重建列表。
+         宿主失败回执里的 groups 是空数组（`refreshSessions` 的 catch 就是这么回的），
+         照它重建就等于把用户看得见的会话全抹掉 —— 包括那些正在后台干活的未保存对话，
+         而真相只是「这一次没读到」。保留上一次成功的列表，只挂上面那行提示。
+         （真·全空的情况走不到这里：没 error 才会下面那套清空。） */
+      if (!Array.isArray(p.groups) || p.groups.length === 0) {
+        renderSessions();
+        return;
+      }
     } else {
       SESS_LIST_ERROR = false;
       if (sessListErrLine) {
@@ -14686,6 +15390,15 @@ body[data-run="true"] #goalRounds{opacity:.45}
           // ghost：父会话文件已缺失，只有子会话还活着。列表里要标「无记录」，
           // 不能显示成 `01-01 08:00, 0条` 这种假数据（实测会误导）。
           ghost: !!s.ghost,
+          /* P08：宿主已经把「池里有活连接、磁盘上还没有」的会话合成行合并进
+             这份 groups（行全集 = 磁盘 ∪ 活连接），webview 结构上不必改，
+             但**这三个字段不能丢** —— 少了它们：
+               · 点未保存行时没有 cid 可发（只能发占位名，后端必然回会话不存在）；
+               · 顶栏/高亮认不出「当前就是这条连接」；
+               · liveOnly 丢了就会误走 sessionSwitch（磁盘上没有这个文件）。 */
+          live: !!s.live,
+          liveOnly: !!s.liveOnly,
+          cid: (typeof s.cid === 'string') ? s.cid : '',
           // children 同样只在真是数组时才映射：非数组的 truthy 值会让 .map 抛错，
           // 而这个函数已经清过 SESS 了——异常等于把列表留在半成品状态。
           children: (Array.isArray(s.children) ? s.children : []).filter(function(c){
@@ -14701,8 +15414,15 @@ body[data-run="true"] #goalRounds{opacity:.45}
     SESS_HIDDEN = hidden;
     // current 为 null 表示游离态（未进入任何会话）：必须清空 CUR，
     // 否则删掉当前会话后列表里还高亮着已经不存在的那个。
-    CUR = String((p && p.current) || '');
-    CUR_IS_CHILD = !!(p && p.isChild);
+    /* P08：**偷看态**下不拿它覆盖 CUR。这份 session/list 描述的永远是
+       **主连接**的当前会话（宿主 uiSession），而屏幕上是偷看进来的那条 ——
+       覆盖会让顶栏会话名跳回主会话，内容却还是被偷看的那段（名字与内容分叉）。
+       偷看是只读的，主连接根本没动过，所以这条列表的 current 对屏幕上的
+       会话没有话语权。 */
+    if (!peekedCid && !peekedCur) {
+      CUR = String((p && p.current) || '');
+      CUR_IS_CHILD = !!(p && p.isChild);
+    }
     renderSessions();
     // 冷启动（跨进程/第二天）时后端 current 是 null，对话区只剩一句
     // 「已连接后端」——这里不再补提示：会话列表在顶栏（点会话名即见），
@@ -15049,6 +15769,92 @@ body[data-run="true"] #goalRounds{opacity:.45}
   }
 
   /**
+   * 「点回一个正在后台跑的会话」：只读地把它的历史拉过来看，**不碰**它的连接。
+   *
+   * 回执是 history/result（宿主把它转成 RPC session/history），形状
+   * `{messages, hasMore, before, total}` —— 注意与 session/switch 那套
+   * **字段名不一样**（那边是 historyTotal / historyHasMore / historyBefore，
+   * 见 readHistMeta）。不先归一，enterSessionFrom 读不到分页信息，
+   * 偷看进来的会话顶上就不会出现「加载更早」。
+   *
+   * 读不到时**退回原来的 sessionSwitch**：点了列表毫无反应比打断一轮更糟。
+   * 回退是兜底，见 design/P03.report.md 的「主动披露」。
+   * @param {string} name 目标会话名
+   * @param {Object} p history/result 的 params
+   */
+  function peekBackground(name, p){
+    HIST_LOADING = false;
+    /* 我们要的那条连接。P08：合成行（未保存对话 / 只活在池里的已命名会话）
+       的 cid 直接挂在 SESS 的这一行上，比 BG_CID（bg/status 学来的映射）更早
+       可用 —— 刷新列表那一刻行就带着 cid 了，不必等状态快照。 */
+    var prow = sessRow(name);
+    var wantCid = (prow && typeof prow.cid === 'string' && prow.cid)
+      ? prow.cid
+      : (BG_CID[name] || '');
+    /* 宿主可能把这条请求退回了默认路由（目标会话的连接已经没了 / 反向通道不支持）：
+       回执里不是我们要的那条连接时**不能**拿去重画 —— 那会把另一个会话的历史
+       画成这个会话的。宁可退回 sessionSwitch。
+       P07：先看回执的 cid（唯一可靠）；没有 cid 的老宿主才退回 sess/routedTo。 */
+    var answeredBy = (p && typeof p.sess === 'string' && p.sess) ? p.sess
+      : ((p && typeof p.routedTo === 'string') ? p.routedTo : '');
+    var answeredCid = (p && typeof p.cid === 'string') ? p.cid : '';
+    var misrouted = (!!answeredCid && !!wantCid && answeredCid !== wantCid) ||
+      (!answeredCid && !!answeredBy && answeredBy !== name);
+    if (!p || p.error || !Array.isArray(p.messages) || misrouted) {
+      if (p && p.error) {
+        sysLine('✗', '读取后台会话失败', esc(String(p.error).slice(0, 160)), 'err');
+      } else if (misrouted) {
+        sysLine('✗', '读取后台会话失败', '宿主把它转给了「' +
+          esc(answeredBy || answeredCid) + '」', 'err');
+      }
+      /* 未保存行没有磁盘文件，退回 sessionSwitch 只会拿到「会话不存在」。
+         宁可明说「读不到」，也不要发一条注定失败的请求。 */
+      if (isLiveName(name) || (prow && prow.liveOnly)) {
+        pendingSwitchTo = '';
+        sysLine('·', '这个对话还没有保存到磁盘', '所以只能从它自己那条连接里读历史', '');
+        scrollBottom();
+        rendered('history/result', { ok: false, peek: name });
+        return;
+      }
+      pendingSwitchTo = name;
+      post('sessionSwitch', { name: name });
+      return;
+    }
+    var norm = {
+      messages: p.messages,
+      historyHasMore: !!p.hasMore,
+      historyBefore: p.before | 0
+    };
+    if (typeof p.total === 'number') norm.historyTotal = p.total | 0;
+    /* 屏幕上的会话名必须是**真会话名**，不是行名。
+       未保存行（占位名）背后的真会话名是空串 —— 宿主在回执的 `sess` 里如实
+       带回来了（withRoute 盖的就是被描述那条连接的会话名）。
+       第三个参数 allowEmptyName：`CUR = ''` 是「未保存」这个合法状态，
+       不能因为「目标名为空」就把整块重画吞掉（未保存对话于是永远点不进去）。 */
+    var realName = (p && typeof p.sess === 'string') ? p.sess : name;
+    // 「你回来看了」也按**行名**清一次：占位名才是那一行的状态表键。
+    clearBgNotice(name);
+    // 整块重画走「切进会话」的唯一入口（清屏 / 画历史 / 记账 / 收抽屉都在里面）
+    enterSessionFrom(norm, realName, true);
+    /* 屏幕停在 name 上了，而宿主的主连接还在原来那条上 —— 记下来，
+       之后发出去的会话级请求都要带上路由键（见 postParams）。
+       同时把**界面的路由键**切到这条连接：从这里开始屏幕上这段内容属于它，
+       它的事件必须能画进来（否则用户偷看之后就只看到一片静止的旧内容）。 */
+    peekedCur = realName;
+    peekedCid = wantCid || answeredCid;
+    if (peekedCid) CUR_CID = peekedCid;
+    // CUR_CID 变了 → 「这一行是不是当前会话」的判据也变了（未保存行靠 cid 认），
+    // 重绘一次让当前行的高亮跟上来。enterSessionFrom 里那次重绘发生在
+    // CUR_CID 赋值之前，所以这里补一次。
+    renderSessions();
+    // 攒下来的后台过程按顺序补进来（重放完就清空，不会重复播）。
+    // 桶键与 bgParkForeign 一致：新宿主按 cid，老宿主退回会话名。
+    // 第二个参数是状态表的键（bgBusy 用它收口「运行中」标记），所以传**行名**。
+    replayBgFeed(wantCid || name, name);
+    rendered('history/result', { ok: true, peek: name, count: p.messages.length });
+  }
+
+  /**
    * 处理更早一页的回执（webview 发出 `sessionHistory` 后宿主转回的那条）。
    *
    * 做法与 dsh 的 `prepend` 一致：把这一页拼到已渲染内容**前面**，整段重画。
@@ -15059,6 +15865,15 @@ body[data-run="true"] #goalRounds{opacity:.45}
    * 原 `scrollTop` 显示的话画面会往上跳一屏，用户刚在看的正文跑出屏幕。
    */
   function applyHistoryPage(p){
+    /* 「偷看后台会话」的回执先分流：它不是往前翻页，而是整块换会话（CUR 都要变）。
+       判据用 webview 侧的 pendingPeek 而不是回执里的字段 —— 我们发的 mode:'peek'
+       后端不认识会忽略，回执里不保证带回来。一个 peek 只消费一条回执。 */
+    if (pendingPeek) {
+      var peekTarget = pendingPeek;
+      pendingPeek = '';
+      peekBackground(peekTarget, p);
+      return;
+    }
     HIST_LOADING = false;
     if (!p || p.error) {
       if (p && p.error) {
@@ -15286,12 +16101,27 @@ body[data-run="true"] #goalRounds{opacity:.45}
    * 看起来就是「没跳转」（实测被点名）。抽成一处，以后不会有第五条漏掉。
    *
    * @param {Object} p 后端回执（要 current / messages / isChild）
+   * @param {string} [nameOverride] 目标会话名。正常回执自带 p.current，不用传；
+   *   「偷看后台会话」那条回执（history/result）里**没有** current ——
+   *   名字在我们发请求时就知道，只能由调用方带进来。只加这一个可选入参，
+   *   重画逻辑仍然只有这一份。
+   * @param {boolean} [allowEmptyName] 允许目标会话名为空串（= 未保存对话）。
+   *   未保存对话的真会话名就是空串，P08 之后它也能在列表里点进来（peek），
+   *   所以「名字是空串」不再等于「没有目标」。默认 false，老调用点行为不变。
    * @returns {boolean} 是否真的切了（没有 current 或没带 messages 时不动）
    */
-  function enterSessionFrom(p) {
-    if (!p || typeof p.current !== 'string' || !p.current) return false;
-    CUR = p.current;
-    CUR_IS_CHILD = !!p.isChild;
+  function enterSessionFrom(p, nameOverride, allowEmptyName) {
+    var viaName = (typeof nameOverride === 'string') ? nameOverride : null;
+    var target = (viaName !== null && viaName !== '') ? viaName
+      : ((p && typeof p.current === 'string') ? p.current : '');
+    if (!p) return false;
+    if (!target && !allowEmptyName) return false;
+    CUR = target;
+    /* isChild 的判据原样保留（名字里有没有 / 不代表是不是分支 —— 见 renderSessions
+       里那段注释）；peek 回执不带 isChild，只能退回「抽屉里这条挂在谁下面」。 */
+    CUR_IS_CHILD = viaName ? bgIsChildName(target) : !!p.isChild;
+    /* 「你回来看了」：这个会话的「后台已完成 / 出错」提醒到此消失。 */
+    clearBgNotice(target);
     if (Array.isArray(p.messages)) {
       // 后端只回尾页 + 分页三字段（老后端没有 → histTotal 退回本页条数）
       var hm = readHistMeta(p, null);
@@ -15306,7 +16136,7 @@ body[data-run="true"] #goalRounds{opacity:.45}
       // historyDrawn 是「后端全量条数」：分页后本页只有尾页，按本页条数记账
       // 会与下一个 initialize 的 histTotal 冲突（被误判成历史缩水）。
       historyDrawn = hTotal;
-      historyDrawnFor = p.current;
+      historyDrawnFor = target;
       HIST_HAS_MORE = hm.hasMore;
       HIST_BEFORE = hm.before;
       HIST_TOTAL = hTotal;
@@ -15328,6 +16158,24 @@ body[data-run="true"] #goalRounds{opacity:.45}
     // 会话操作回执：解锁分支出口按钮（分支里点「完成并合并」后要还原）
     if (window.__narnatBranchUnlock) window.__narnatBranchUnlock();
     if (!p) return;
+    /* 这条回执带来的「界面现在挂在哪条连接上」（宿主在 afterSessionOp 之后取的
+       **新连接** cid）。真正采纳放在各分支的重画**之后**：下面的
+       enterSessionFrom / resetConversationDom 都会把 CUR_CID 清成 ''
+       （与 CUR 同生命周期），先写后清等于没写。
+       失败回执不采纳：操作没成，界面还挂在原来那条连接上。 */
+    var nextCid = (!p.error && typeof p.cid === 'string') ? p.cid : '';
+    /* 真正的会话切换回执到了 = 宿主已经把主连接挪到这条会话上，
+       「偷看态」到此结束：之后的请求不必再带路由键（见 postParams）。
+       只认**确实会挪主连接**的四条动作；sessionRename 不挪（改的只是名字），
+       sessionDelete 只在删掉的正是偷看的那条（或删了当前会话）时才结束偷看态。 */
+    if (!p.error) {
+      if (p.action === 'sessionSwitch' || p.action === 'sessionNew' ||
+          p.action === 'sessionExplore' || p.action === 'sessionDone' ||
+          (p.action === 'sessionDelete' && (p.wasCurrent || p.name === peekedCur))) {
+        peekedCur = '';
+        peekedCid = '';
+      }
+    }
     // 新建失败（如后端是旧版本、没有 session/new 方法）：必须说清
     // 「没有新建成功」，否则用户以为已经开了新对话，接着 /save 就把
     // 上一段的全部历史存进新会话（实测真的发生过）。
@@ -15422,9 +16270,12 @@ body[data-run="true"] #goalRounds{opacity:.45}
     if (p.action === 'sessionNew') {
       // 新建对话：清空对话区，回到「未保存」态
       unlockNewChat();
-      /* 新建同样会先 cancel 当前轮（_m_session_new → _cancel_and_wait_turn），
-         所以这一轮被掐断也要说一句。判据与切换同一套（见 takeCutNotice）。 */
-      var cutByNew = turnRunning() || takeCutNotice();
+      /* P07 之后这里**不再补「已停止上一轮」**：新建走的是另一条连接，
+         正在跑的那一轮留在它自己的进程里继续跑（切回去还能看到完整过程）。
+         原先那句是从「新建会 cancel 当前轮」的旧语义留下的，现在它是假信息。 */
+      /* 离开这条会话了：它的「后台已完成 / 出错」提醒也不再需要
+         （与 enterSessionFrom 里那句同一语义，sessionNew 不走那个入口）。 */
+      clearBgNotice(CUR);
       resetConversationDom();
       applySessionConfig(p);
       authHintShown = false;
@@ -15438,9 +16289,6 @@ body[data-run="true"] #goalRounds{opacity:.45}
       // 用户是从会话列表里点的「＋ 新建对话」：建好了就必须把列表收起来，
       // 否则屏幕上还是那张列表、对话区仍 display:none，看起来「点完没反应」。
       setDrawer(false);
-      if (cutByNew) {
-        sysLine('■', '已停止上一轮', '');
-      }
       // p.autoSaved：上一段内容被后端自动存成的会话名。
       // 必须说出来——否则用户看到对话区清空，会以为内容丢了。
       if (p.autoSaved) {
@@ -15448,22 +16296,21 @@ body[data-run="true"] #goalRounds{opacity:.45}
       } else {
         sysLine('＋', '已新建对话', '');
       }
-      rendered('session/result', { action: 'sessionNew' });
+      /* 新建完成 = 界面从此挂在新连接上。这一句是整个 P07 的落点：
+         采纳之后，**旧连接**还在跑的那一轮（stream/delta、tool/call、
+         turn/end…）都会因为 cid 不匹配而被 bgParkForeign 挡在对话区之外。 */
+      if (nextCid) CUR_CID = nextCid;
+      rendered('session/result', { action: 'sessionNew', cid: CUR_CID });
       return;
     }
     if (p.action === 'sessionSwitch' && p.current) {
       pendingSwitchTo = '';
-      /* 这一轮是不是被这次切换打断的。两个来源，缺一不可：
-         ① data-run 还是 true —— session/result 比 turn/end 先到（原来只有这条）；
-         ② takeCutNotice() —— turn/end 先到，它写的「■ 已停止」已经被下面
-            enterSessionFrom 的清屏抹掉了（用户报障的正是这个顺序）。
-         两者任一成立就补一句，且只在清屏之后补（否则又被抹掉）。 */
-      var cutTurn = turnRunning() || takeCutNotice();
+      /* P07 之后这里**不再补「已停止上一轮」**：切到别的会话不会 cancel 正在跑的那一轮
+         （目标有连接就复用它、没有就另起一条），那一轮继续在它自己的进程里跑完，
+         切回去能重放出完整过程。原先那句判据（data-run 仍为 true / 刚收到 cancelled）
+         是从「切会话必打断」的旧语义留下的，现在只会误报。 */
       enterSessionFrom(p);
       applySessionConfig(p);
-      if (cutTurn) {
-        sysLine('■', '已停止上一轮', '');
-      }
       // 一句到底：切换结果 + （必要时）上一轮被保存成了什么名字。
       // 用 ✓ + 「已进入对话」：这是**成功回执**，不是过程叙述 —— 用户从列表点
       // 进来时必须看到一句明确的「进去了」，否则切完只是换了一屏内容，
@@ -15475,15 +16322,10 @@ body[data-run="true"] #goalRounds{opacity:.45}
          原来这里只打一行系统提示，对话区仍停在上一个会话的内容上 ——
          用户点「新建探索分支」，后端建好了、顶栏名字变了，内容却没换，
          只能自己去列表再点一次才真正进去（实测被点名「理应自动跳转」）。
-         **同样会打断正在回答的那一轮**（后端 _m_session_explore 先 cancel）：
-         用户报障「创建探索分支后强行进入分支会话，再切回原会话时被打断且
-         没有打断标记」。所以这里也要补标记 —— 与 sessionSwitch 同一套判据。 */
-      var cutByExplore = turnRunning() || takeCutNotice();
+         P07 之后这里**不再补「已停止上一轮」**：父会话在跑时新建分支会另起一条
+         游离连接去接（见 src/extension.js 的 resolveRoute），父会话那一轮不受影响。 */
       enterSessionFrom(p);
       applySessionConfig(p);
-      if (cutByExplore) {
-        sysLine('■', '已停止上一轮', '');
-      }
       sysLine('⑂', '已进入探索分支 ' + esc(p.current),
         p.reentered ? '这是之前建过的同名分支' : '');
     } else if (p.action === 'sessionDone') {
@@ -15546,6 +16388,11 @@ body[data-run="true"] #goalRounds{opacity:.45}
       CUR = String(p.current || '');
       renderSessions();
     }
+    /* 走到这里 = 切换/新建分支/合并/删除/改名都成功（各自的提前 return 只留给
+       失败分支）。采纳新的路由键：之后只有这条连接的事件能画进对话区。
+       sessionDelete 删的是**别的**会话时，宿主给的 cid 仍是当前那条（没换连接），
+       采纳它同样正确。 */
+    if (nextCid) CUR_CID = nextCid;
     rendered('session/result', { action: p.action || '' });
   }
 
@@ -15838,7 +16685,13 @@ body[data-run="true"] #goalRounds{opacity:.45}
       // 无从判断是回答失败还是被自己切走了（实测）。
       var cutTurnByCd = cdSwitched && body.getAttribute('data-run') === 'true';
       if (rmCurrent || cdSwitched) {
+        /* P07：/cd 与 /rm 会清屏，但**连接没换**（还是界面那条主连接）。
+           先把路由键记下来，清屏之后补回去 —— 不清回来，接下来这条连接
+           自己的事件会因为没有 CUR_CID 而退回按会话名判断，
+           而按会话名判断正是串台的入口。 */
+        var cidBeforeReset = CUR_CID;
         resetConversationDom();
+        if (!CUR_CID) CUR_CID = cidBeforeReset;
         authHintShown = false;
         body.setAttribute('data-run', 'false');
         if (cdSwitched) {
@@ -16198,18 +17051,57 @@ body[data-run="true"] #goalRounds{opacity:.45}
   window.__narnatState = function(){
     return {
       CUR: CUR,
+      /* P07：界面此刻挂在哪条连接上（'' = 还不知道，退回按会话名判断）。 */
+      curCid: CUR_CID,
       curIsChild: CUR_IS_CHILD,
       real: REAL,
       lastSaved: lastSavedKey,
       // 会话列表就在闭包里，没法从外面读：给测试一个只读快照，
       // 才能断言「一条畸形 session/list 之后 SESS 没被清空」，
       // 而不是从抽屉的 DOM 反推（渲染与数据正是可能不一致的那两半）。
-      sessions: SESS.map(function(s){ return { name: s.name, children: (s.children || []).length }; }),
+      sessions: SESS.map(function(s){
+        // P08：live / liveOnly / cid 一起暴露 —— 「这一行背后有没有活连接、
+        // 点它该走 peek 还是 sessionSwitch」只从 DOM 反推不出来。
+        return {
+          name: s.name,
+          children: (s.children || []).length,
+          live: !!s.live,
+          liveOnly: !!s.liveOnly,
+          cid: s.cid || ''
+        };
+      }),
       attach: ATCH.map(function(a){
         return { path: a.path, name: a.name, kind: a.kind, hasThumb: !!a.dataUrl };
-      })
+      }),
+      /* P03：后台会话状态只读快照。测试要断言「攒了几条 / 丢了几个 /
+         点回后台会话走的是 peek 而不是 sessionSwitch」，从 DOM 反推不出来。 */
+      bg: {
+        status: BG_STATUS,
+        turn: BG_TURN,
+        feed: (function(){
+          var o = {};
+          Object.keys(BG_FEED).forEach(function(k){ o[k] = BG_FEED[k].length; });
+          return o;
+        })(),
+        dropped: BG_FEED_DROPPED,
+        /* P07：会话名 → cid（点开后台会话时发哪个 cid）与偷看态的路由键。
+           feed 的键现在是 cid，不是会话名 —— 测试要断言「事件进的是
+           BG_FEED['c1']」就只能从这里读，DOM 里看不出来。 */
+        cid: BG_CID,
+        peekedCid: peekedCid,
+        pendingPeek: pendingPeek,
+        /* P08：「用户已消费过的完成提醒」账本（键 = cid）。测试要断言
+           「陈旧全量快照不会把绿点推回来」时，从 DOM 只能看到结果，
+           看不到这条闸是否真的在起作用。 */
+        seen: BG_SEEN
+      }
     };
   };
+
+  /* 四态优先级的直连入口（同 __narnatState：只读、只为回归测试）。
+     scripts/verify-bg-status.js 的 a) 那组断言要按任务书原文给
+     {waiting:true, running:true} 这样的入参，从 DOM 拼不出来。 */
+  window.__narnatSessionStatuses = sessionStatuses;
 
   window.addEventListener('message', function(ev){
     var msg = ev && ev.data;
@@ -16224,6 +17116,13 @@ body[data-run="true"] #goalRounds{opacity:.45}
    */
   function dispatchServerMessage(msg){
     if (!msg || typeof msg.type !== 'string') return;
+    /* 第一步：后台会话的事件不许混进当前对话区。
+       sess 缺省 / 空串 / 等于 CUR → 不是「别的会话」，一个字节都不改地走下面
+       原有的整条路径（任务要求这一条必须完全保持原行为）。
+       sess 非空且不等于 CUR → 属于另一个后台连接：不渲染，攒进 BG_FEED
+       （见 bgParkForeign 的两张表）。
+       注意它只在 switch **之前**做一次判断，改动点仅此一处 + bg/status 那个 case。 */
+    if (bgParkForeign(msg)) return;
     switch (msg.type) {
       case 'ui/query': handleUiAction(Object.assign({ action: 'query' }, msg.params || {})); break;
       case 'ui/click': handleUiAction(Object.assign({ action: 'click' }, msg.params || {})); break;
@@ -16262,6 +17161,11 @@ body[data-run="true"] #goalRounds{opacity:.45}
       case 'compress/end': compressEnd(msg.params || {}); break;
       case 'compress/result': applyCompactResult(msg.params || {}); break;
       case 'bg/submit': bgSubmit(msg.params || {}); break;
+      /* 后台会话状态（P02 的新通知）：驱动会话列表里的状态点，见 applyBgStatus。
+         它不带 sess 语义（全量形态里没有 sess、增量形态里的 sess 指的是
+         「被描述的那个会话」而不是「事件的来源连接」），所以不能走
+         bgParkForeign 那套路由 —— 上面那个 case 之前已经被它放行到这里。 */
+      case 'bg/status': applyBgStatus(msg.params || {}); break;
       case 'confirm/request': showConfirm(msg.params || {}); break;
       case 'confirm/result': applyConfirmResult(msg.params || {}); break;
       /* 运行中插话的三条后端事件（RPC chat/insert 的队列侧）：

@@ -1,17 +1,16 @@
 /**
- * 验收这一轮的三处改动（用户反馈）：
+ * 验收这一轮的改动（用户反馈）：
  *   1. 对话记录 / 设置的「回到对话」× 太小看不见 → 放大（28×28 / 18px / 默认淡底）
- *   2. 正在回答中切会话 / 新建对话 → 先二次确认（取消就什么都不做）
+ *   2. 正在回答中切会话 / 新建对话 → **不再打断、直接切换/新建**（P02/P06/P07：
+ *      切走/新建不会再 cancel 正在跑的那一轮，所以二次确认是多余的，已删除）
  *   3. 用户气泡底色掺强调色（原来与编辑器底几乎同亮度，扫一眼没层次）
  *
  * 断言都可计算：
  *   X1 × 的点击热区 ≥ 28×28（原来 22×22 / 设置 26×26）
  *   X2 × 的默认色不是 --fg-faint（80% 前景色 = 看不见）
- *   X3 跑着的时候点别的会话 → 弹确认，且**没有**发 sessionSwitch
- *   X4 点「取消」→ 仍然没发，pendingSwitchTo 未被占用（能再点别的会话）
- *   X5 点确认 → 发出 sessionSwitch 且名字正确
+ *   X3 跑着的时候点别的会话 → 不弹确认，直接发 sessionSwitch
  *   X6 不跑的时候点会话 → 直接切，不弹确认
- *   X7 跑着的时候点「新建对话」→ 弹确认、不发 sessionNew
+ *   X7 跑着的时候点「新建对话」→ 不弹确认，直接发 sessionNew
  *   X8 气泡底色与页面底有可测差异（亮度差 ≥ 2%），且不是纯中性灰（带色相）
  */
 const fs = require('fs');
@@ -153,31 +152,9 @@ const TEST = String.raw`
     var before = sent('sessionSwitch');
     rowB.click();
     await sleep(250);
-    ck('X3 回答中点别的会话 → 弹二次确认', askOpen(), 'open=' + askOpen());
-    ck('X3b 确认框出现时**没有**发 sessionSwitch',
-       sent('sessionSwitch') === before, 'sent=' + sent('sessionSwitch'));
-    var title = document.getElementById('askTitle').textContent;
-    out.push('DIAG 确认标题=' + JSON.stringify(title));
-    ck('X3c 确认标题点名了目标会话', title.indexOf('乙') >= 0, title);
-
-    // 取消
-    document.getElementById('askCancel').click();
-    await sleep(200);
-    ck('X4 点取消后确认框关闭', !askOpen());
-    ck('X4b 取消后仍然没发 sessionSwitch',
-       sent('sessionSwitch') === before, 'sent=' + sent('sessionSwitch'));
-
-    // 再点一次、这次确认
-    rows = [].slice.call(document.querySelectorAll('#sessList .dw-item'));
-    rowB = rows.filter(function(r){ return r.textContent.indexOf('乙') >= 0; })[0];
-    rowB.click();
-    await sleep(200);
-    ck('X5a 取消后能再次弹出确认（pending 没被占用）', askOpen());
-    document.getElementById('askOk').click();
-    await sleep(250);
-    ck('X5 点确认后真的发出 sessionSwitch',
+    ck('X3 回答中点别的会话 → 不弹确认', !askOpen(), 'open=' + askOpen());
+    ck('X3b 直接发出 sessionSwitch',
        sent('sessionSwitch') === before + 1, 'sent=' + sent('sessionSwitch'));
-    ck('X5b 确认后确认框已关闭', !askOpen());
 
     // 收尾这一轮（后端实际会 cancel，这里手动收口）
     emit({ type: 'turn/end', params: { reason: 'cancelled' } });
@@ -205,12 +182,9 @@ const TEST = String.raw`
     var beforeNew = sent('sessionNew');
     document.getElementById('newChatBtn').click();
     await sleep(250);
-    ck('X7 回答中点「新建对话」→ 弹确认', askOpen(), 'open=' + askOpen());
-    ck('X7b 此时没有发 sessionNew',
-       sent('sessionNew') === beforeNew, 'sent=' + sent('sessionNew'));
-    document.getElementById('askCancel').click();
-    await sleep(150);
-    ck('X7c 取消后没发 sessionNew', sent('sessionNew') === beforeNew);
+    ck('X7 回答中点「新建对话」→ 不弹确认', !askOpen(), 'open=' + askOpen());
+    ck('X7b 直接发出 sessionNew',
+       sent('sessionNew') === beforeNew + 1, 'sent=' + sent('sessionNew'));
 
     /* ---- X8 气泡底色 ---- */
     emit({ type: 'turn/end', params: { reason: 'cancelled' } });

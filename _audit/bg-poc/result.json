@@ -1,0 +1,849 @@
+{
+  "exe": "d:\\desktop\\NarnatAgent\\dist\\narnat.exe",
+  "python": "3.12.9",
+  "exeMtime": "2026-11-11 01:02:30",
+  "mode": "full",
+  "checks": {
+    "H1": {
+      "aAlive": true,
+      "bAlive": true,
+      "initA": {
+        "version": "17.0.11",
+        "protocol": 1,
+        "model": {
+          "current": "deepseek-v4-pro",
+          "options": [
+            "deepseek-v4-pro",
+            "deepseek-flash"
+          ]
+        },
+        "thinking": {
+          "effort": "high",
+          "options": {
+            "low": "快速",
+            "high": "深度",
+            "max": "极致"
+          },
+          "passback": false
+        },
+        "session": {
+          "current": null,
+          "children": [],
+          "isChild": false,
+          "messages": [],
+          "historyHasMore": false,
+          "historyBefore": 0,
+          "historyTotal": 0
+        },
+        "workdir": "d:\\desktop\\NarnatAgent\\_audit\\bg-poc\\wsA",
+        "configWarnings": [],
+        "apiKeyMissing": false,
+        "inputHistory": [],
+        "theme": {
+          "colors": {
+            "markdown.heading_h1": "#5EEAD4",
+            "markdown.heading_h3": "#34D399",
+            "markdown.heading_h4": "#FFFFD0",
+            "markdown.bold": "#FFFFD0",
+            "markdown.italic": "#FFFFD0",
+            "markdown.strikethrough": "#F87171",
+            "markdown.code_inline": "#FBBF24",
+            "markdown.link": "#A78BFA",
+            "markdown.image": "#64748B",
+            "markdown.blockquote": "#64748B",
+            "markdown.hr": "#64748B",
+            "markdown.list_unordered": "#34D399",
+            "markdown.list_ordered": "#64748B",
+            "markdown.task_done": "#34D399",
+            "markdown.task_undone": "#64748B",
+            "markdown.table_border": "#A78BFA",
+            "markdown.table_content": "#FFFFD0",
+            "codeblock.line_number": "#64748B",
+            "codeblock.lang_label": "#64748B",
+            "codeblock.lang_cyan": "#5EEAD4",
+            "codeblock.lang_yellow": "#FBBF24",
+            "codeblock.lang_green": "#34D399",
+            "codeblock.lang_magenta": "#E879F9",
+            "codeblock.lang_red": "#F87171",
+            "codeblock.lang_blue": "#A78BFA",
+            "codeblock.lang_gray": "#64748B",
+            "diff.header": "#5EEAD4",
+            "diff.range": "#5EEAD4",
+            "diff.added": "#34D399",
+            "diff.removed": "#F87171",
+            "diff.context": "#64748B",
+            "ui.header": "#5EEAD4",
+            "ui.spinner": "#FB923C",
+            "ui.interrupted": "#FBBF24",
+            "ui.interrupted_hint": "#64748B",
+            "ui.stats_label": "#64748B",
+            "ui.stats_value": "#FBBF24",
+            "ui.separator": "#64748B",
+            "cmd.success": "#34D399",
+            "cmd.error": "#F87171",
+            "cmd.hint": "#FBBF24",
+            "cmd.highlight": "#5EEAD4",
+            "cmd.muted": "#64748B"
+          },
+          "bgs": {
+            "codeblock.lang_label": "#0F172A"
+          },
+          "decor": {
+            "markdown.heading_h1": [
+              "bold"
+            ],
+            "markdown.heading_h3": [
+              "bold"
+            ],
+            "markdown.heading_h4": [
+              "bold"
+            ],
+            "markdown.bold": [
+              "bold"
+            ],
+            "markdown.italic": [
+              "dim"
+            ],
+            "markdown.image": [
+              "dim"
+            ],
+            "markdown.blockquote": [
+              "dim"
+            ],
+            "diff.header": [
+              "bold"
+            ],
+            "diff.range": [
+              "dim"
+            ]
+          },
+          "base": {
+            "primary": "#FFFFD0",
+            "secondary": "#64748B",
+            "user": "#FFFFFF",
+            "accent": "#5EEAD4",
+            "success": "#34D399",
+            "warning": "#FBBF24",
+            "error": "#F87171",
+            "link": "#A78BFA",
+            "decoration": "#E879F9",
+            "emphasis": "#FB923C",
+            "code_bg": "#0F172A"
+          },
+          "baseBg": {
+            "code_bg": "#0F172A"
+          },
+          "palette": {},
+          "langGroups": {
+            "python": "cyan",
+            "py": "cyan",
+            "pyi": "cyan",
+            "go": "cyan",
+            "dart": "cyan",
+            "r": "cyan",
+            "rstats": "cyan",
+            "diff": "cyan",
+            "patch": "cyan",
+            "javascript": "yellow",
+            "js": "yellow",
+            "mjs": "yellow",
+            "typescript": "yellow",
+            "ts": "yellow",
+            "tsx": "yellow",
+            "jsx": "yellow",
+            "java": "yellow",
+            "kt": "yellow",
+            "scala": "yellow",
+            "kotlin": "yellow",
+            "bash": "green",
+            "sh": "green",
+            "zsh": "green",
+            "shell": "green",
+            "fish": "green",
+            "cpp": "green",
+            "c": "green",
+            "h": "green",
+            "hpp": "green",
+            "cc": "green",
+            "dockerfile": "green",
+            "docker": "green",
+            "makefile": "green",
+            "cmake": "green",
+            "json": "magenta",
+            "jsonc": "magenta",
+            "toml": "magenta",
+            "yaml": "magenta",
+            "yml": "magenta",
+            "sql": "magenta",
+            "mysql": "magenta",
+            "pgsql": "magenta",
+            "php": "magenta",
+            "lua": "magenta",
+            "perl": "magenta",
+            "pl": "magenta",
+            "ini": "magenta",
+            "cfg": "magenta",
+            "conf": "magenta",
+            "html": "red",
+            "htm": "red",
+            "xml": "red",
+            "svg": "red",
+            "rust": "red",
+            "rs": "red",
+            "ruby": "red",
+            "rb": "red",
+            "swift": "red",
+            "css": "blue",
+            "scss": "blue",
+            "sass": "blue",
+            "less": "blue",
+            "markdown": "gray",
+            "md": "gray",
+            "text": "gray",
+            "txt": "gray",
+            "log": "gray"
+          }
+        },
+        "busySend": "queue",
+        "runtime": {
+          "model": "deepseek-v4-pro",
+          "thinking": "high"
+        },
+        "goal": {
+          "enabled": true,
+          "maxRounds": 10,
+          "locked": true
+        },
+        "plugins": [
+          {
+            "name": "Terminal",
+            "label": "多终端持久 SSH",
+            "enabled": false
+          },
+          {
+            "name": "WebSearch",
+            "label": "联网搜索",
+            "enabled": false
+          },
+          {
+            "name": "Serial",
+            "label": "多终端持久串口",
+            "enabled": false
+          },
+          {
+            "name": "MCP",
+            "label": "MCP 服务器管理",
+            "enabled": false
+          },
+          {
+            "name": "Goal",
+            "label": "目标模式",
+            "enabled": false
+          }
+        ],
+        "pluginsLocked": false
+      },
+      "initB": {
+        "version": "17.0.11",
+        "protocol": 1,
+        "model": {
+          "current": "deepseek-v4-pro",
+          "options": [
+            "deepseek-v4-pro",
+            "deepseek-flash"
+          ]
+        },
+        "thinking": {
+          "effort": "high",
+          "options": {
+            "low": "快速",
+            "high": "深度",
+            "max": "极致"
+          },
+          "passback": false
+        },
+        "session": {
+          "current": null,
+          "children": [],
+          "isChild": false,
+          "messages": [],
+          "historyHasMore": false,
+          "historyBefore": 0,
+          "historyTotal": 0
+        },
+        "workdir": "d:\\desktop\\NarnatAgent\\_audit\\bg-poc\\wsB",
+        "configWarnings": [],
+        "apiKeyMissing": false,
+        "inputHistory": [],
+        "theme": {
+          "colors": {
+            "markdown.heading_h1": "#5EEAD4",
+            "markdown.heading_h3": "#34D399",
+            "markdown.heading_h4": "#FFFFD0",
+            "markdown.bold": "#FFFFD0",
+            "markdown.italic": "#FFFFD0",
+            "markdown.strikethrough": "#F87171",
+            "markdown.code_inline": "#FBBF24",
+            "markdown.link": "#A78BFA",
+            "markdown.image": "#64748B",
+            "markdown.blockquote": "#64748B",
+            "markdown.hr": "#64748B",
+            "markdown.list_unordered": "#34D399",
+            "markdown.list_ordered": "#64748B",
+            "markdown.task_done": "#34D399",
+            "markdown.task_undone": "#64748B",
+            "markdown.table_border": "#A78BFA",
+            "markdown.table_content": "#FFFFD0",
+            "codeblock.line_number": "#64748B",
+            "codeblock.lang_label": "#64748B",
+            "codeblock.lang_cyan": "#5EEAD4",
+            "codeblock.lang_yellow": "#FBBF24",
+            "codeblock.lang_green": "#34D399",
+            "codeblock.lang_magenta": "#E879F9",
+            "codeblock.lang_red": "#F87171",
+            "codeblock.lang_blue": "#A78BFA",
+            "codeblock.lang_gray": "#64748B",
+            "diff.header": "#5EEAD4",
+            "diff.range": "#5EEAD4",
+            "diff.added": "#34D399",
+            "diff.removed": "#F87171",
+            "diff.context": "#64748B",
+            "ui.header": "#5EEAD4",
+            "ui.spinner": "#FB923C",
+            "ui.interrupted": "#FBBF24",
+            "ui.interrupted_hint": "#64748B",
+            "ui.stats_label": "#64748B",
+            "ui.stats_value": "#FBBF24",
+            "ui.separator": "#64748B",
+            "cmd.success": "#34D399",
+            "cmd.error": "#F87171",
+            "cmd.hint": "#FBBF24",
+            "cmd.highlight": "#5EEAD4",
+            "cmd.muted": "#64748B"
+          },
+          "bgs": {
+            "codeblock.lang_label": "#0F172A"
+          },
+          "decor": {
+            "markdown.heading_h1": [
+              "bold"
+            ],
+            "markdown.heading_h3": [
+              "bold"
+            ],
+            "markdown.heading_h4": [
+              "bold"
+            ],
+            "markdown.bold": [
+              "bold"
+            ],
+            "markdown.italic": [
+              "dim"
+            ],
+            "markdown.image": [
+              "dim"
+            ],
+            "markdown.blockquote": [
+              "dim"
+            ],
+            "diff.header": [
+              "bold"
+            ],
+            "diff.range": [
+              "dim"
+            ]
+          },
+          "base": {
+            "primary": "#FFFFD0",
+            "secondary": "#64748B",
+            "user": "#FFFFFF",
+            "accent": "#5EEAD4",
+            "success": "#34D399",
+            "warning": "#FBBF24",
+            "error": "#F87171",
+            "link": "#A78BFA",
+            "decoration": "#E879F9",
+            "emphasis": "#FB923C",
+            "code_bg": "#0F172A"
+          },
+          "baseBg": {
+            "code_bg": "#0F172A"
+          },
+          "palette": {},
+          "langGroups": {
+            "python": "cyan",
+            "py": "cyan",
+            "pyi": "cyan",
+            "go": "cyan",
+            "dart": "cyan",
+            "r": "cyan",
+            "rstats": "cyan",
+            "diff": "cyan",
+            "patch": "cyan",
+            "javascript": "yellow",
+            "js": "yellow",
+            "mjs": "yellow",
+            "typescript": "yellow",
+            "ts": "yellow",
+            "tsx": "yellow",
+            "jsx": "yellow",
+            "java": "yellow",
+            "kt": "yellow",
+            "scala": "yellow",
+            "kotlin": "yellow",
+            "bash": "green",
+            "sh": "green",
+            "zsh": "green",
+            "shell": "green",
+            "fish": "green",
+            "cpp": "green",
+            "c": "green",
+            "h": "green",
+            "hpp": "green",
+            "cc": "green",
+            "dockerfile": "green",
+            "docker": "green",
+            "makefile": "green",
+            "cmake": "green",
+            "json": "magenta",
+            "jsonc": "magenta",
+            "toml": "magenta",
+            "yaml": "magenta",
+            "yml": "magenta",
+            "sql": "magenta",
+            "mysql": "magenta",
+            "pgsql": "magenta",
+            "php": "magenta",
+            "lua": "magenta",
+            "perl": "magenta",
+            "pl": "magenta",
+            "ini": "magenta",
+            "cfg": "magenta",
+            "conf": "magenta",
+            "html": "red",
+            "htm": "red",
+            "xml": "red",
+            "svg": "red",
+            "rust": "red",
+            "rs": "red",
+            "ruby": "red",
+            "rb": "red",
+            "swift": "red",
+            "css": "blue",
+            "scss": "blue",
+            "sass": "blue",
+            "less": "blue",
+            "markdown": "gray",
+            "md": "gray",
+            "text": "gray",
+            "txt": "gray",
+            "log": "gray"
+          }
+        },
+        "busySend": "queue",
+        "runtime": {
+          "model": "deepseek-v4-pro",
+          "thinking": "high"
+        },
+        "goal": {
+          "enabled": true,
+          "maxRounds": 10,
+          "locked": true
+        },
+        "plugins": [
+          {
+            "name": "Terminal",
+            "label": "多终端持久 SSH",
+            "enabled": false
+          },
+          {
+            "name": "WebSearch",
+            "label": "联网搜索",
+            "enabled": false
+          },
+          {
+            "name": "Serial",
+            "label": "多终端持久串口",
+            "enabled": false
+          },
+          {
+            "name": "MCP",
+            "label": "MCP 服务器管理",
+            "enabled": false
+          },
+          {
+            "name": "Goal",
+            "label": "目标模式",
+            "enabled": false
+          }
+        ],
+        "pluginsLocked": false
+      },
+      "aPid": 2480,
+      "bPid": 23772
+    },
+    "H2": {
+      "aTurnBeginAt": 1796281027.255044,
+      "aTurnSendAt": 1796281027.2540448,
+      "bSendAt": 1796281027.2575626,
+      "bBeginAt": 1796281027.2575626,
+      "bEndAt": 1796281029.7516315,
+      "aEndAt": 1796281076.6108494,
+      "bBeginInsideA": true,
+      "bEndInsideA": true,
+      "bEvents": 32,
+      "bToolCalls": 0
+    },
+    "H3": {
+      "aTurnEndRaw": "{\"jsonrpc\": \"2.0\", \"method\": \"turn/end\", \"params\": {\"reason\": \"done\"}}",
+      "aTurnEndParams": {
+        "reason": "done"
+      },
+      "aHasCancelled": false,
+      "aHasError": false,
+      "aTurnSeconds": 49.36,
+      "aEvents": 203,
+      "aToolCalls": 1,
+      "aAlive": true,
+      "bAlive": true
+    },
+    "H4": {
+      "wsA": [
+        {
+          "file": "poc-A.json",
+          "messages": 5,
+          "users": 1,
+          "assistants": 2,
+          "firstUser": "用 Shell 工具前台执行命令 `ping -n 45 127.0.0.1`（",
+          "assistantNonEmpty": 1
+        }
+      ],
+      "wsB": [
+        {
+          "file": "poc-B.json",
+          "messages": 3,
+          "users": 1,
+          "assistants": 1,
+          "firstUser": "你好",
+          "assistantNonEmpty": 1
+        }
+      ]
+    },
+    "H5": {
+      "fileExists": true,
+      "messages": 5,
+      "users": 1,
+      "assistants": 2,
+      "assistantChars": 115,
+      "firstUser": "用 Shell 工具前台执行命令 `ping -n 45 127.0.0.1`（"
+    },
+    "H6": {
+      "aPids": [
+        2480,
+        9152
+      ],
+      "beforeDump": "--- 杀之前 Get-Process narnat ---\nId ProcessName WorkingSet64 StartTime         \n   -- ----------- ------------ ---------         \n 2480 narnat          58429440 2026/12/3 14:56:48\n 9152 narnat         101269504 2026/12/3 14:56:48\n10292 narnat         256401408 2026/12/3 14:01:39\n11044 narnat         105177088 2026/12/3 14:56:20\n11320 narnat         105693184 2026/12/3 14:53:03\n17188 narnat         263340032 2026/12/3 11:03:08\n21492 narnat          57905152 2026/12/3 14:01:38\n22396 narnat          57860096 2026/12/3 11:03:01\n23772 narnat          58437632 2026/12/3 14:56:57\n26232 narnat         100700160 2026/12/3 14:56:58\n26380 narnat         103624704 2026/12/3 14:56:20",
+      "afterDump": "--- 杀之后 Get-Process narnat ---\nId ProcessName WorkingSet64 StartTime         \n   -- ----------- ------------ ---------         \n10292 narnat         256401408 2026/12/3 14:01:39\n11044 narnat         105271296 2026/12/3 14:56:20\n11320 narnat         105693184 2026/12/3 14:53:03\n17188 narnat         263340032 2026/12/3 11:03:08\n21492 narnat          57905152 2026/12/3 14:01:38\n22396 narnat          57860096 2026/12/3 11:03:01\n23772 narnat          58421248 2026/12/3 14:56:57\n26232 narnat         100642816 2026/12/3 14:56:58\n26380 narnat         103772160 2026/12/3 14:56:20",
+      "aAliveAfterKill": false,
+      "bAliveAfterKill": true,
+      "bSecondTurnBegin": "{\"jsonrpc\": \"2.0\", \"method\": \"turn/begin\", \"params\": {\"round\": 2, \"goal\": {\"enabled\": true, \"current\": 0, \"max\": 10}, \"startedAt\": 1796281081388}}",
+      "bSecondTurnEnd": "{\"jsonrpc\": \"2.0\", \"method\": \"turn/end\", \"params\": {\"reason\": \"done\"}}",
+      "bSecondTurnSeconds": 1.29
+    }
+  },
+  "mem": {
+    "single": {
+      "label": "单进程（只有 A）",
+      "detail": [
+        {
+          "pid": 2480,
+          "ppid": 26536,
+          "role": "launcher",
+          "path": "d:\\desktop\\NarnatAgent\\dist\\narnat.exe",
+          "mb": 55.8
+        },
+        {
+          "pid": 9152,
+          "ppid": 2480,
+          "role": "child",
+          "path": "d:\\desktop\\NarnatAgent\\dist\\narnat_runtime\\17.0.11\\narnat.exe",
+          "mb": 82.0
+        }
+      ],
+      "totalMB": 137.7,
+      "allNarnat": [
+        {
+          "pid": 22396,
+          "ppid": 19160,
+          "ws": 57860096,
+          "path": "c:\\Users\\gongchangfan\\.vscode\\extensions\\narnat.narnat-vscode-0.0.17\\bin\\narnat.exe"
+        },
+        {
+          "pid": 17188,
+          "ppid": 22396,
+          "ws": 263340032,
+          "path": "c:\\Users\\gongchangfan\\.vscode\\extensions\\narnat.narnat-vscode-0.0.17\\bin\\narnat_runtime\\17.0.11\\narnat.exe"
+        },
+        {
+          "pid": 21492,
+          "ppid": 15248,
+          "ws": 57905152,
+          "path": "c:\\Users\\gongchangfan\\.vscode\\extensions\\narnat.narnat-vscode-0.0.17\\bin\\narnat.exe"
+        },
+        {
+          "pid": 10292,
+          "ppid": 21492,
+          "ws": 256401408,
+          "path": "c:\\Users\\gongchangfan\\.vscode\\extensions\\narnat.narnat-vscode-0.0.17\\bin\\narnat_runtime\\17.0.11\\narnat.exe"
+        },
+        {
+          "pid": 11320,
+          "ppid": 4116,
+          "ws": 105693184,
+          "path": "D:\\AgentByNarnat\\narnat_runtime\\16.8.0\\narnat.exe"
+        },
+        {
+          "pid": 26380,
+          "ppid": 25624,
+          "ws": 98234368,
+          "path": "D:\\AgentByNarnat\\narnat_runtime\\16.8.0\\narnat.exe"
+        },
+        {
+          "pid": 11044,
+          "ppid": 10256,
+          "ws": 100483072,
+          "path": "D:\\AgentByNarnat\\narnat_runtime\\16.8.0\\narnat.exe"
+        },
+        {
+          "pid": 2480,
+          "ppid": 26536,
+          "ws": 58478592,
+          "path": "d:\\desktop\\NarnatAgent\\dist\\narnat.exe"
+        },
+        {
+          "pid": 9152,
+          "ppid": 2480,
+          "ws": 85938176,
+          "path": "d:\\desktop\\NarnatAgent\\dist\\narnat_runtime\\17.0.11\\narnat.exe"
+        }
+      ]
+    },
+    "dualIdle": {
+      "label": "双进程并发（A+B 均空闲）",
+      "detail": [
+        {
+          "pid": 2480,
+          "ppid": 26536,
+          "role": "launcher",
+          "path": "d:\\desktop\\NarnatAgent\\dist\\narnat.exe",
+          "mb": 55.8
+        },
+        {
+          "pid": 9152,
+          "ppid": 2480,
+          "role": "child",
+          "path": "d:\\desktop\\NarnatAgent\\dist\\narnat_runtime\\17.0.11\\narnat.exe",
+          "mb": 82.1
+        },
+        {
+          "pid": 23772,
+          "ppid": 26536,
+          "role": "launcher",
+          "path": "d:\\desktop\\NarnatAgent\\dist\\narnat.exe",
+          "mb": 55.8
+        },
+        {
+          "pid": 26232,
+          "ppid": 23772,
+          "role": "child",
+          "path": "d:\\desktop\\NarnatAgent\\dist\\narnat_runtime\\17.0.11\\narnat.exe",
+          "mb": 81.8
+        }
+      ],
+      "totalMB": 275.5,
+      "allNarnat": [
+        {
+          "pid": 22396,
+          "ppid": 19160,
+          "ws": 57860096,
+          "path": "c:\\Users\\gongchangfan\\.vscode\\extensions\\narnat.narnat-vscode-0.0.17\\bin\\narnat.exe"
+        },
+        {
+          "pid": 17188,
+          "ppid": 22396,
+          "ws": 263340032,
+          "path": "c:\\Users\\gongchangfan\\.vscode\\extensions\\narnat.narnat-vscode-0.0.17\\bin\\narnat_runtime\\17.0.11\\narnat.exe"
+        },
+        {
+          "pid": 21492,
+          "ppid": 15248,
+          "ws": 57905152,
+          "path": "c:\\Users\\gongchangfan\\.vscode\\extensions\\narnat.narnat-vscode-0.0.17\\bin\\narnat.exe"
+        },
+        {
+          "pid": 10292,
+          "ppid": 21492,
+          "ws": 256401408,
+          "path": "c:\\Users\\gongchangfan\\.vscode\\extensions\\narnat.narnat-vscode-0.0.17\\bin\\narnat_runtime\\17.0.11\\narnat.exe"
+        },
+        {
+          "pid": 11320,
+          "ppid": 4116,
+          "ws": 105693184,
+          "path": "D:\\AgentByNarnat\\narnat_runtime\\16.8.0\\narnat.exe"
+        },
+        {
+          "pid": 26380,
+          "ppid": 25624,
+          "ws": 102084608,
+          "path": "D:\\AgentByNarnat\\narnat_runtime\\16.8.0\\narnat.exe"
+        },
+        {
+          "pid": 11044,
+          "ppid": 10256,
+          "ws": 102162432,
+          "path": "D:\\AgentByNarnat\\narnat_runtime\\16.8.0\\narnat.exe"
+        },
+        {
+          "pid": 2480,
+          "ppid": 26536,
+          "ws": 58478592,
+          "path": "d:\\desktop\\NarnatAgent\\dist\\narnat.exe"
+        },
+        {
+          "pid": 9152,
+          "ppid": 2480,
+          "ws": 86138880,
+          "path": "d:\\desktop\\NarnatAgent\\dist\\narnat_runtime\\17.0.11\\narnat.exe"
+        },
+        {
+          "pid": 23772,
+          "ppid": 26536,
+          "ws": 58462208,
+          "path": "d:\\desktop\\NarnatAgent\\dist\\narnat.exe"
+        },
+        {
+          "pid": 26232,
+          "ppid": 23772,
+          "ws": 85815296,
+          "path": "d:\\desktop\\NarnatAgent\\dist\\narnat_runtime\\17.0.11\\narnat.exe"
+        }
+      ]
+    },
+    "dualAfterWork": {
+      "label": "双进程并发（A 跑完一轮后）",
+      "detail": [
+        {
+          "pid": 2480,
+          "ppid": 26536,
+          "role": "launcher",
+          "path": "d:\\desktop\\NarnatAgent\\dist\\narnat.exe",
+          "mb": 55.7
+        },
+        {
+          "pid": 9152,
+          "ppid": 2480,
+          "role": "child",
+          "path": "d:\\desktop\\NarnatAgent\\dist\\narnat_runtime\\17.0.11\\narnat.exe",
+          "mb": 96.6
+        },
+        {
+          "pid": 23772,
+          "ppid": 26536,
+          "role": "launcher",
+          "path": "d:\\desktop\\NarnatAgent\\dist\\narnat.exe",
+          "mb": 55.7
+        },
+        {
+          "pid": 26232,
+          "ppid": 23772,
+          "role": "child",
+          "path": "d:\\desktop\\NarnatAgent\\dist\\narnat_runtime\\17.0.11\\narnat.exe",
+          "mb": 96.0
+        }
+      ],
+      "totalMB": 304.1,
+      "allNarnat": [
+        {
+          "pid": 22396,
+          "ppid": 19160,
+          "ws": 57860096,
+          "path": "c:\\Users\\gongchangfan\\.vscode\\extensions\\narnat.narnat-vscode-0.0.17\\bin\\narnat.exe"
+        },
+        {
+          "pid": 17188,
+          "ppid": 22396,
+          "ws": 263340032,
+          "path": "c:\\Users\\gongchangfan\\.vscode\\extensions\\narnat.narnat-vscode-0.0.17\\bin\\narnat_runtime\\17.0.11\\narnat.exe"
+        },
+        {
+          "pid": 21492,
+          "ppid": 15248,
+          "ws": 57905152,
+          "path": "c:\\Users\\gongchangfan\\.vscode\\extensions\\narnat.narnat-vscode-0.0.17\\bin\\narnat.exe"
+        },
+        {
+          "pid": 10292,
+          "ppid": 21492,
+          "ws": 256401408,
+          "path": "c:\\Users\\gongchangfan\\.vscode\\extensions\\narnat.narnat-vscode-0.0.17\\bin\\narnat_runtime\\17.0.11\\narnat.exe"
+        },
+        {
+          "pid": 11320,
+          "ppid": 4116,
+          "ws": 105693184,
+          "path": "D:\\AgentByNarnat\\narnat_runtime\\16.8.0\\narnat.exe"
+        },
+        {
+          "pid": 26380,
+          "ppid": 25624,
+          "ws": 103608320,
+          "path": "D:\\AgentByNarnat\\narnat_runtime\\16.8.0\\narnat.exe"
+        },
+        {
+          "pid": 11044,
+          "ppid": 10256,
+          "ws": 105172992,
+          "path": "D:\\AgentByNarnat\\narnat_runtime\\16.8.0\\narnat.exe"
+        },
+        {
+          "pid": 2480,
+          "ppid": 26536,
+          "ws": 58429440,
+          "path": "d:\\desktop\\NarnatAgent\\dist\\narnat.exe"
+        },
+        {
+          "pid": 9152,
+          "ppid": 2480,
+          "ws": 101269504,
+          "path": "d:\\desktop\\NarnatAgent\\dist\\narnat_runtime\\17.0.11\\narnat.exe"
+        },
+        {
+          "pid": 23772,
+          "ppid": 26536,
+          "ws": 58437632,
+          "path": "d:\\desktop\\NarnatAgent\\dist\\narnat.exe"
+        },
+        {
+          "pid": 26232,
+          "ppid": 23772,
+          "ws": 100700160,
+          "path": "d:\\desktop\\NarnatAgent\\dist\\narnat_runtime\\17.0.11\\narnat.exe"
+        }
+      ]
+    }
+  },
+  "verdict": {
+    "H1": true,
+    "H2": true,
+    "H3": true,
+    "H4": true,
+    "H5": true,
+    "H6": true,
+    "H7": true,
+    "H4detail": {
+      "wsA_has_B_greeting": false,
+      "wsB_has_A_ping": false
+    }
+  }
+}

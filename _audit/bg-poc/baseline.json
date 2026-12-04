@@ -1,0 +1,39 @@
+{
+  "aTurnEnd": {
+    "reason": "done"
+  },
+  "soloTurnEnd": {
+    "reason": "done"
+  },
+  "aSeq": [
+    "turn/begin",
+    "thinking/begin",
+    "thinking/deltax99",
+    "thinking/end",
+    "tool/call_deltax25",
+    "stats",
+    "tool/call",
+    "tool/result",
+    "stream/deltax71",
+    "stats",
+    "turn/end",
+    "session/config"
+  ],
+  "soloSeq": [
+    "turn/begin",
+    "thinking/begin",
+    "thinking/deltax66",
+    "thinking/end",
+    "tool/call_deltax25",
+    "stats",
+    "tool/call",
+    "tool/result",
+    "stream/deltax71",
+    "stats",
+    "turn/end",
+    "session/config"
+  ],
+  "sameShape": false,
+  "soloSeconds": 50.3,
+  "fieldSetSame": true
+}

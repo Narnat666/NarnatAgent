@@ -1,0 +1,45 @@
+[0.86s] A → initialize {}
+[0.86s] A initialize：current=null
+[0.86s] A → chat/send {"text":"只回复两个字：就绪。不要调用任何工具。"}
+[1.92s] A ← turn/begin {"round":1,"goal":{"enabled":true,"current":0,"max":10},"startedAt":1796283294587}
+[3.21s] A ← turn/end {"reason":"done"}
+[3.21s] A ← session/config {"runtime":{"model":"deepseek-v4-pro","thinking":"high"},"goal":{"enabled":true,"maxRounds":10,"locked":true},"plugins":[{"name":"Terminal","label":"多终端持久 SSH","enabled":true},{"name":"WebSearch","lab
+[3.25s] A 第 1 轮结束
+[3.25s] A → command/exec {"command":"save","args":"parent"}
+[3.26s] A /save parent → {"handled":true,"ok":true,"noop":false,"lines":["  会话已保存: parent"],"stateChanged":["session"],"runtime":{"model":"deepseek-v4-pro","thinking":"high"},"goal":{"enabled":true,"maxRounds":10,"locked":tru
+[3.26s] parent.json 已生成：条数=3 roles={"system":1,"user":1,"assistant":1} 含分支结论=0 含长任务提问=0 status="active" name="parent"
+[3.26s] A → chat/send {"text":"用 Shell 工具执行这条命令：python -c \"from time import sleep; sleep(120)\"（Shell 的 timeout 参数设 240）。命令返回后只回复两个字：完成。不要做别的事，不要读写文件。"}
+[3.26s] A ← turn/begin {"round":2,"goal":{"enabled":true,"current":0,"max":10},"startedAt":1796283295931}
+[4.51s] A ← thinking/begin {}
+[5.74s] A ← thinking/end {"chars":129,"durationMs":1224}
+[6.07s] A ← tool/call {"id":"call_00_PF4KKzwRPdE1M48p8xcU4653","name":"Shell","label":"执行命令","dispatch":"serial","summary":"python -c \"from time import sleep; sleep(120)\"","arguments":{"command":"python -c \"from time im
+[6.07s] A 已开始跑工具：{"id":"call_00_PF4KKzwRPdE1M48p8xcU4653","name":"Shell","label":"执行命令","dispatch":"serial","summary":"python -c \"from time import sleep; sleep(120)\"","arguments":{"command":"python -c \"from time im
+[6.85s] E → initialize {}
+[6.86s] E initialize：current=null（新进程，空上下文）
+[6.86s] E → session/switch {"name":"parent"}
+[6.86s] E session/switch parent → current="parent" messages=2
+[6.86s] E → session/explore {"name":"br-p05"}
+[6.87s] E session/explore br-p05 → current="parent/br-p05" messageCount=3 isChild=true
+[6.87s] E → chat/send {"text":"只回复两个字：分支。不要调用任何工具。"}
+[7.64s] E ← turn/begin {"round":1,"goal":{"enabled":true,"current":0,"max":10},"startedAt":1796283300309}
+[9.82s] E ← turn/end {"reason":"done"}
+[9.82s] E ← session/config {"runtime":{"model":"deepseek-v4-pro","thinking":"high"},"goal":{"enabled":true,"maxRounds":10,"locked":true},"plugins":[{"name":"Terminal","label":"多终端持久 SSH","enabled":true},{"name":"WebSearch","lab
+[9.92s] E 分支第 1 轮结束
+[9.92s] E → command/exec {"command":"save","args":""}
+[9.92s] E 分支 /save → {"handled":true,"ok":false,"noop":false,"lines":["  /save 在当前状态下不可用"],"stateChanged":["session"],"runtime":{"model":"deepseek-v4-pro","thinking":"high"},"goal":{"enabled":true,"maxRounds":10,"locked":true},"plugins":[{"name":"Terminal","lab
+[9.93s] 分支文件：条数=5 roles={"system":1,"user":2,"assistant":2} 含分支结论=0 含长任务提问=0 status="active" name="br-p05"
+[9.93s] E → session/done {}
+[15.71s] E session/done → {"merged":true,"current":"parent","bytes":49,"messageCount":3}
+[15.71s] done 之后 parent.json：条数=4 roles={"system":2,"user":1,"assistant":1} 含分支结论=1 含长任务提问=0 status="active" name="parent"
+[126.13s] A ← tool/result {"id":"call_00_PF4KKzwRPdE1M48p8xcU4653","ok":true,"durationMs":120066,"output":"","failed":false,"diff":null}
+[127.82s] A ← turn/end {"reason":"done"}
+[127.82s] A ← session/config {"runtime":{"model":"deepseek-v4-pro","thinking":"high"},"goal":{"enabled":true,"maxRounds":10,"locked":true},"plugins":[{"name":"Terminal","label":"多终端持久 SSH","enabled":true},{"name":"WebSearch","lab
+[127.83s] P1-stderr:   [提示: 检测到另一个实例正在写该会话，本次内容已另存为 "parent (2)"]
+[127.83s] A ← notice {"text":"[提示: 检测到另一个实例正在写该会话，本次内容已另存为 \"parent (2)\"]"}
+[127.83s] A ← session/saved {"name":"parent (2)","current":"parent (2)","switched":true}
+[127.84s] ★ A 的 turn/end：{"reason":"done"}
+
+=== 断言 ===
+PASS 缺陷1-① A 在长任务期间没有收到 session/switch / session/explore  :: A 收到的请求=["chat/send"]
+PASS 缺陷1-② A 的 turn/end 仍是 reason:"done"（没被掐断）  :: reason="done"
+PASS 缺陷1-③ 分支确实建出来了（current=parent/br-p05）  :: current="parent/br-p05"

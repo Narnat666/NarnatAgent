@@ -1,0 +1,64 @@
+{
+  "inside": true,
+  "rows": [
+    {
+      "event": "A turn/begin",
+      "ts": 1796281539.7882135,
+      "rel": 0.0
+    },
+    {
+      "event": "A tool/call",
+      "ts": 1796281543.194744,
+      "rel": 3.407
+    },
+    {
+      "event": "B turn/begin",
+      "ts": 1796281543.1952577,
+      "rel": 3.407
+    },
+    {
+      "event": "B turn/end",
+      "ts": 1796281546.7919266,
+      "rel": 7.004
+    },
+    {
+      "event": "A tool/result",
+      "ts": 1796281587.6114733,
+      "rel": 47.823
+    },
+    {
+      "event": "A turn/end",
+      "ts": 1796281589.359193,
+      "rel": 49.571
+    }
+  ],
+  "wall": [
+    {
+      "event": "A turn/begin",
+      "wall": "15:05:39.788"
+    },
+    {
+      "event": "A tool/call",
+      "wall": "15:05:43.194"
+    },
+    {
+      "event": "B turn/begin",
+      "wall": "15:05:43.195"
+    },
+    {
+      "event": "B turn/end",
+      "wall": "15:05:46.791"
+    },
+    {
+      "event": "A tool/result",
+      "wall": "15:06:27.611"
+    },
+    {
+      "event": "A turn/end",
+      "wall": "15:06:29.359"
+    }
+  ],
+  "aToolMs": 44414,
+  "aTurnEnd": "{\"jsonrpc\": \"2.0\", \"method\": \"turn/end\", \"params\": {\"reason\": \"done\"}}",
+  "bTurnEnd": "{\"jsonrpc\": \"2.0\", \"method\": \"turn/end\", \"params\": {\"reason\": \"done\"}}"
+}

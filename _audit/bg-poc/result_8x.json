@@ -1,0 +1,263 @@
+{
+  "requested": 8,
+  "initOk": 8,
+  "sample": {
+    "label": "8 进程并发（全部 initialize 成功 8/8）",
+    "detail": [
+      {
+        "pid": 25608,
+        "ppid": 12608,
+        "role": "launcher",
+        "path": "d:\\desktop\\NarnatAgent\\dist\\narnat.exe",
+        "mb": 55.8
+      },
+      {
+        "pid": 19156,
+        "ppid": 25608,
+        "role": "child",
+        "path": "d:\\desktop\\NarnatAgent\\dist\\narnat_runtime\\17.0.11\\narnat.exe",
+        "mb": 81.9
+      },
+      {
+        "pid": 12952,
+        "ppid": 12608,
+        "role": "launcher",
+        "path": "d:\\desktop\\NarnatAgent\\dist\\narnat.exe",
+        "mb": 55.7
+      },
+      {
+        "pid": 4316,
+        "ppid": 12952,
+        "role": "child",
+        "path": "d:\\desktop\\NarnatAgent\\dist\\narnat_runtime\\17.0.11\\narnat.exe",
+        "mb": 82.2
+      },
+      {
+        "pid": 12944,
+        "ppid": 12608,
+        "role": "launcher",
+        "path": "d:\\desktop\\NarnatAgent\\dist\\narnat.exe",
+        "mb": 55.8
+      },
+      {
+        "pid": 2344,
+        "ppid": 12944,
+        "role": "child",
+        "path": "d:\\desktop\\NarnatAgent\\dist\\narnat_runtime\\17.0.11\\narnat.exe",
+        "mb": 82.1
+      },
+      {
+        "pid": 12636,
+        "ppid": 12608,
+        "role": "launcher",
+        "path": "d:\\desktop\\NarnatAgent\\dist\\narnat.exe",
+        "mb": 55.8
+      },
+      {
+        "pid": 15484,
+        "ppid": 12636,
+        "role": "child",
+        "path": "d:\\desktop\\NarnatAgent\\dist\\narnat_runtime\\17.0.11\\narnat.exe",
+        "mb": 81.9
+      },
+      {
+        "pid": 13156,
+        "ppid": 12608,
+        "role": "launcher",
+        "path": "d:\\desktop\\NarnatAgent\\dist\\narnat.exe",
+        "mb": 55.8
+      },
+      {
+        "pid": 25740,
+        "ppid": 13156,
+        "role": "child",
+        "path": "d:\\desktop\\NarnatAgent\\dist\\narnat_runtime\\17.0.11\\narnat.exe",
+        "mb": 82.4
+      },
+      {
+        "pid": 13424,
+        "ppid": 12608,
+        "role": "launcher",
+        "path": "d:\\desktop\\NarnatAgent\\dist\\narnat.exe",
+        "mb": 55.8
+      },
+      {
+        "pid": 12428,
+        "ppid": 13424,
+        "role": "child",
+        "path": "d:\\desktop\\NarnatAgent\\dist\\narnat_runtime\\17.0.11\\narnat.exe",
+        "mb": 81.9
+      },
+      {
+        "pid": 20108,
+        "ppid": 12608,
+        "role": "launcher",
+        "path": "d:\\desktop\\NarnatAgent\\dist\\narnat.exe",
+        "mb": 55.8
+      },
+      {
+        "pid": 12984,
+        "ppid": 20108,
+        "role": "child",
+        "path": "d:\\desktop\\NarnatAgent\\dist\\narnat_runtime\\17.0.11\\narnat.exe",
+        "mb": 81.8
+      },
+      {
+        "pid": 24716,
+        "ppid": 12608,
+        "role": "launcher",
+        "path": "d:\\desktop\\NarnatAgent\\dist\\narnat.exe",
+        "mb": 55.8
+      },
+      {
+        "pid": 12432,
+        "ppid": 24716,
+        "role": "child",
+        "path": "d:\\desktop\\NarnatAgent\\dist\\narnat_runtime\\17.0.11\\narnat.exe",
+        "mb": 81.9
+      }
+    ],
+    "totalMB": 1102.3,
+    "allNarnat": [
+      {
+        "pid": 22396,
+        "ppid": 19160,
+        "ws": 57860096,
+        "path": "c:\\Users\\gongchangfan\\.vscode\\extensions\\narnat.narnat-vscode-0.0.17\\bin\\narnat.exe"
+      },
+      {
+        "pid": 17188,
+        "ppid": 22396,
+        "ws": 263380992,
+        "path": "c:\\Users\\gongchangfan\\.vscode\\extensions\\narnat.narnat-vscode-0.0.17\\bin\\narnat_runtime\\17.0.11\\narnat.exe"
+      },
+      {
+        "pid": 21492,
+        "ppid": 15248,
+        "ws": 57905152,
+        "path": "c:\\Users\\gongchangfan\\.vscode\\extensions\\narnat.narnat-vscode-0.0.17\\bin\\narnat.exe"
+      },
+      {
+        "pid": 10292,
+        "ppid": 21492,
+        "ws": 225271808,
+        "path": "c:\\Users\\gongchangfan\\.vscode\\extensions\\narnat.narnat-vscode-0.0.17\\bin\\narnat_runtime\\17.0.11\\narnat.exe"
+      },
+      {
+        "pid": 11320,
+        "ppid": 4116,
+        "ws": 101195776,
+        "path": "D:\\AgentByNarnat\\narnat_runtime\\16.8.0\\narnat.exe"
+      },
+      {
+        "pid": 26380,
+        "ppid": 25624,
+        "ws": 107384832,
+        "path": "D:\\AgentByNarnat\\narnat_runtime\\16.8.0\\narnat.exe"
+      },
+      {
+        "pid": 11044,
+        "ppid": 10256,
+        "ws": 106078208,
+        "path": "D:\\AgentByNarnat\\narnat_runtime\\16.8.0\\narnat.exe"
+      },
+      {
+        "pid": 25608,
+        "ppid": 12608,
+        "ws": 58470400,
+        "path": "d:\\desktop\\NarnatAgent\\dist\\narnat.exe"
+      },
+      {
+        "pid": 12952,
+        "ppid": 12608,
+        "ws": 58445824,
+        "path": "d:\\desktop\\NarnatAgent\\dist\\narnat.exe"
+      },
+      {
+        "pid": 12944,
+        "ppid": 12608,
+        "ws": 58470400,
+        "path": "d:\\desktop\\NarnatAgent\\dist\\narnat.exe"
+      },
+      {
+        "pid": 12636,
+        "ppid": 12608,
+        "ws": 58470400,
+        "path": "d:\\desktop\\NarnatAgent\\dist\\narnat.exe"
+      },
+      {
+        "pid": 13156,
+        "ppid": 12608,
+        "ws": 58474496,
+        "path": "d:\\desktop\\NarnatAgent\\dist\\narnat.exe"
+      },
+      {
+        "pid": 13424,
+        "ppid": 12608,
+        "ws": 58470400,
+        "path": "d:\\desktop\\NarnatAgent\\dist\\narnat.exe"
+      },
+      {
+        "pid": 20108,
+        "ppid": 12608,
+        "ws": 58470400,
+        "path": "d:\\desktop\\NarnatAgent\\dist\\narnat.exe"
+      },
+      {
+        "pid": 24716,
+        "ppid": 12608,
+        "ws": 58470400,
+        "path": "d:\\desktop\\NarnatAgent\\dist\\narnat.exe"
+      },
+      {
+        "pid": 4316,
+        "ppid": 12952,
+        "ws": 86228992,
+        "path": "d:\\desktop\\NarnatAgent\\dist\\narnat_runtime\\17.0.11\\narnat.exe"
+      },
+      {
+        "pid": 25740,
+        "ppid": 13156,
+        "ws": 86380544,
+        "path": "d:\\desktop\\NarnatAgent\\dist\\narnat_runtime\\17.0.11\\narnat.exe"
+      },
+      {
+        "pid": 19156,
+        "ppid": 25608,
+        "ws": 85897216,
+        "path": "d:\\desktop\\NarnatAgent\\dist\\narnat_runtime\\17.0.11\\narnat.exe"
+      },
+      {
+        "pid": 2344,
+        "ppid": 12944,
+        "ws": 86069248,
+        "path": "d:\\desktop\\NarnatAgent\\dist\\narnat_runtime\\17.0.11\\narnat.exe"
+      },
+      {
+        "pid": 12428,
+        "ppid": 13424,
+        "ws": 85856256,
+        "path": "d:\\desktop\\NarnatAgent\\dist\\narnat_runtime\\17.0.11\\narnat.exe"
+      },
+      {
+        "pid": 15484,
+        "ppid": 12636,
+        "ws": 85897216,
+        "path": "d:\\desktop\\NarnatAgent\\dist\\narnat_runtime\\17.0.11\\narnat.exe"
+      },
+      {
+        "pid": 12984,
+        "ppid": 20108,
+        "ws": 85811200,
+        "path": "d:\\desktop\\NarnatAgent\\dist\\narnat_runtime\\17.0.11\\narnat.exe"
+      },
+      {
+        "pid": 12432,
+        "ppid": 24716,
+        "ws": 85921792,
+        "path": "d:\\desktop\\NarnatAgent\\dist\\narnat_runtime\\17.0.11\\narnat.exe"
+      }
+    ]
+  },
+  "avgPerProcMB": 68.9
+}

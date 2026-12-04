@@ -1,0 +1,49 @@
+PASS 0 起点：进入真实态、CUR=alpha、列表两行都在  :: real=true CUR="alpha" rows=2
+PASS a0 sessionStatuses 已挂到 window（校验入口存在）  :: function
+PASS a1 {waiting,running} → waiting  :: waiting
+PASS a2 {running,done} → running  :: running
+PASS a3 {done} → done  :: done
+PASS a4 全 false → idle  :: idle/idle
+PASS a5 {error} → error；{waiting,error} → waiting（提醒优先于出错）  :: error/waiting
+PASS b1 running：槽里有 <svg 且 data-state="ongoing"  :: <svg class="smatrix" data-state="ongoing" width="10" height="10" viewBox="0 0 10 10" shape-rendering="crispEdges" aria-hidden="true"><rect class="scell" x="0" y="0" width="2" height="2"></rect><rect class="scell" x="4" y="0" width="2" height="2"></rect><rect class="scell" x="8" y="0" width="2" height="2"></rect><rect class="scell" x="8" y="4" width="2" height="2"></rect><rect class="scell" x="8" y="8" width="2" height="2"></rect><rect class="scell" x="4" y="8" width="2" height="2"></rect><rect class="scell" x="0" y="8" width="2" height="2"></rect><rect class="scell" x="0" y="4" width="2" height="2"></rect></svg><span class="vh">后台运行中</span>
+PASS b2 running：SVG 是 8 个 2px 方块、aria-hidden、状态词「后台运行中」  :: rect=8 words="后台运行中"
+PASS b3 done：绿色静态点（data-state="done"，没画 svg）+ 状态词「后台已完成」  :: done / 后台已完成
+PASS b4 状态点在会话名之前（.slot 是 .dw-item 的第一个子节点）  :: slot
+PASS b5 waiting：琥珀点 data-state="warning" + 状态词「等待确认」  :: warning / 等待确认
+PASS b6 error：红点 data-state="error" + 状态词「出错」  :: error / 出错
+PASS b7 idle：槽位保留但**不含**任何 data-state 元素、也没有状态词  :: html="" words=""
+PASS b8 同时 done 与 turnActive → 行上显示 running（不是绿点）  :: ongoing
+PASS b9 alpha 行有分支标记可展开  :: ⑂1▸
+PASS b10 子会话行存在且有状态槽（dw-sub 缩进行）  :: dw-item dw-sub
+PASS b11 子会话行的状态点是 data-state="warning" + 状态词「等待确认」  :: warning / 等待确认
+PASS c0 起点：beta 是 done（绿点）  :: done
+PASS c1 done 的会话（池里有活连接）点它 → 发 sessionHistory{sess:beta,mode:peek}  :: hist={"sess":"beta","mode":"peek"}
+PASS c1b done 的会话点它 → **不发** sessionSwitch（否则只能拿到磁盘历史 = 空白）  :: switch 增量=0
+PASS c2 done 会话的 peek 回执到了就整块重画：CUR=beta、内存里的内容画出来了  :: CUR="beta" 内容=true
+PASS c2b 切进 beta 之后重绘列表：该行不再有绿点（槽里没有任何 data-state）  :: state=(无)
+PASS c3 BG_STATUS 里 beta 的记录被清掉（你回来看了，提醒消失）  :: {}
+PASS c4 error 的会话点它 → 同样走 peek（sessionHistory{sess:alpha}），不发 sessionSwitch  :: hist={"sess":"alpha","mode":"peek"} switch 增量=0
+PASS c5 peek 失败（进程没了/读不到）→ 退回 sessionSwitch，点了不会没反应  :: switch 增量=1 pendingPeek=""
+PASS c6 表里没记录（池里没有连接）的会话 → 走原来的 sessionSwitch，不发 peek  :: switch 增量=1 hist 增量=0
+PASS c7 收尾：界面回到 beta（CUR=beta）  :: CUR="beta"
+PASS d0 alpha 显示 runnning 的追逐动画、beta 空闲无状态  :: ongoing / (无)
+PASS d1 别的会话的事件一条都没渲染进当前对话区  :: convo 增量=0
+PASS d2 四条该攒的进了 BG_FEED.alpha，todo/update 没进（只丢不攒）  :: {"alpha":4}
+PASS d3 点正在后台跑的会话 → 发 sessionHistory，params.sess=目标名  :: hist={"sess":"alpha","mode":"peek"}
+PASS d4 而且**不带 name**、也**没有**发 sessionSwitch（不打给主连接）  :: hasName=false switch 增量=0
+PASS d5 回执到了就整块重画：CUR=alpha、历史正文画出来了  :: CUR="alpha" 历史=true
+PASS d6 先插一条「后台运行期间的进度」说明行  :: convo 含说明行=true
+PASS d7 攒下来的过程按顺序重放：正文 / 工具输出 / 通知都回来了  :: 甲=true 乙=true 丙=true
+PASS d8 说明行在重放内容之前  :: i1=12 i2=21
+PASS d9 重放完清空缓冲与 peek 标记（不会重复播）  :: feed={} pendingPeek=""
+PASS d9b 偷看态下发出去的 chat 带 params.sess=当前显示的会话  :: chat={"text":"偷看之后说的一句话","mode":"queue","sess":"alpha"}
+PASS d10 sess === 空串 → 照原样渲染进当前对话区  :: has=true
+PASS d11 sess === CUR → 照原样渲染进当前对话区  :: CUR="alpha" has=true
+PASS d12 完全没有 sess 字段（老后端）→ 仍走原路径  :: has=true
+PASS e1 每会话上限 4000 条：攒下的正好 4000，被丢掉 5 条  :: feed=4000 dropped=5
+PASS e2 重放后补一条「⚠ 后台期间有 5 段内容未能保留」  :: has=true
+PASS e3 丢弃计数重放完清零  :: {} / {}
+PASS f1 点后台运行中的 beta → 先尝试 peek（发 sessionHistory{sess:beta}）  :: hist 增量=1 params={"sess":"beta","mode":"peek"}
+PASS f2 peek 失败 → 退回原来的 sessionSwitch（点了不能没反应）  :: switch 增量=1 pendingPeek=""
+SUMMARY total=47 fail=0
+exit code: 0

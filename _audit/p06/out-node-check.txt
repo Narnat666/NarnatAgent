@@ -1,0 +1,3 @@
+$ node --check src/bg-pool.js && node --check src/extension.js && echo CHECK_OK 
+CHECK_OK 
+exit code: 0

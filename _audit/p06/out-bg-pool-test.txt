@@ -1,0 +1,19 @@
+ok   a) ensure + get 复用同一实例
+ok   b) 后台已满 8 条时 ensure(...,{pin:true}) 成功、list() 变 9
+ok   c) 8 条后台全 running 时第 9 条前台照样成功，且不杀任何连接
+ok   d) 第 9 条是 pinned；把另 8 条之一置 idle 后 _pickVictim 能选中它
+ok   e) 后台满 8 条时降级前台 → chat/cancel 一次 + 回收 + 一行提示
+ok   f) 降级撞满但没在跑轮次 → 不发 chat/cancel、只回收、不提示
+ok   g) 后台 7 条时降级 → 不 cancel、不 release，成为第 8 条后台
+ok   h) 连续 ensure(...,{pin:true}) 10 次：每次都成功、list() 长度 10
+ok   i) 后台满时再要一条后台连接：回收掉跑完过一轮的那条
+ok   j) release(A2) 后 list() 长度减 1
+ok   k) shutdownAll() 后 list() 为空且每个 client 的 kill 都调过
+ok   l) status 只出现五个约定取值，且确认等待优先于 running
+ok   m) session/saved 自动命名后 sess 跟着改
+ok   n) 待确认缓存可存可清，release/pin 也接受直接给 client
+ok   o) pin(不存在) / pin(closing) / pin(崩溃的前台) 都是安全空操作
+ok   p) 真实顺序（先降旧前台、再提新前台）：8 后台跑满时进新对话 → 只打断第九个
+
+16/16 项通过
+exit code: 0

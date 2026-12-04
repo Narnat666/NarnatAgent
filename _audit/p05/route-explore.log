@@ -1,0 +1,8 @@
+PASS A1 父会话正在跑 → 路由指向新起的连接，并在它上面先发 session/switch{父会话}  :: 新连接收到的请求=["session/switch","initialize"] switch.params={"name":"parent"}
+PASS A2 父会话那条连接一个请求都没多收（没有 session/switch / session/explore）  :: 父会话连接收到的请求=[]
+PASS A2b 新连接被收为主连接（adopt），分支从此归它  :: adopt==entry=true prepared=switch
+PASS A2c switch 之后刷新了新连接的握手快照（current 已是父会话，面板重建不会退回「未保存」）  :: entry.init.session.current="parent" 请求=["session/switch","initialize"]
+PASS A2d 新连接上按顺序：switch → initialize（探索请求由 dispatch 之后发出）  :: session/switch,initialize
+PASS A3 父会话没在跑 → 就地 explore（不额外 spawn）  :: spawn=0 用主连接=true
+PASS A4 游离态正在跑 → 也另起一条（就地 explore 会掐断它）  :: spawn=1 父会话连接收到=[]
+PASS A5 新连接上 switch 失败 → 抛错（不退回就地 explore，不掐断父会话）  :: err=父会话「parent」没有可用的落盘快照（会话不存在: parent）；为避免打断正在进行的这一轮，已取消新建分支 父会话连接收到=[] released=1

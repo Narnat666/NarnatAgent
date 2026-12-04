@@ -56,6 +56,7 @@ function shouldIncludeExe() {
 /** 装好后必须与仓库逐个字节一致的文件 */
 const MUST_MATCH = [
   'src/extension.js',
+  'src/bg-pool.js',
   'src/rpc-client.js',
   'src/webview.js',
   'src/attach-store.js',

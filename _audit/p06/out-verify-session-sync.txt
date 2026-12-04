@@ -1,0 +1,31 @@
+PASS 0 起点：插件按钮「插件 5」、未锁定、审核模式关  :: btn="插件 5" lock=null plock=0 goal="审核模式 关"
+PASS 8a 插件按钮按回执里的 plugins 重算（4/5，不是上一个会话的 5）  :: "插件 4/5"
+PASS 8b #popPlugin 锁定且出现锁定说明行  :: lock=true plock=1 text="本会话已开始工作，插件配置不可更改（新建对话后可调整）"
+PASS 8c #btnGoal 文案跟着换成「审核模式 关」  :: "审核模式 关"
+PASS 8d #popGoal 锁定（审核模式不可更改）  :: lock=true plock=1 text="插件 Goal 未启用，无法配置审核模式（先在插件里开启 Goal）"
+PASS 8e Goal 插件开着 + 会话已锁定 → 插件灰显但审核模式仍可配置  :: btnPlugin="插件 4/5" btnGoal="审核模式 关" popPlugin=true popGoal=null plockG=0
+PASS 9a /cd 回执后 #popPlugin 解锁（data-lock 被移除）  :: lock=null
+PASS 9b /cd 回执后 #popPlugin 的锁定说明行消失  :: plock=0
+PASS 9c /cd 回执后 #btnGoal 是「审核模式 开 · 0/5」  :: "审核模式 开 · 0/5"
+PASS 9d /cd 回执后 #btnPlugin 回到「插件 5」  :: "插件 5"
+PASS 10a 回执不带 plugins 时按钮文案保持上一条的值（插件 5）  :: "插件 5"
+PASS 10b 回执不带 goal 时审核模式保持上一条的值（开 · 0/5）  :: "审核模式 开 · 0/5"
+PASS 10c 回执不带锁定字段时不擅自解锁/加锁  :: popPlugin=null popGoal=null plockP=0 plockG=0
+PASS 11a 新建对话回执把插件换成默认值（Goal 关 → 4/5）  :: "插件 4/5"
+PASS 11b 新建对话回执后审核模式关且可配置（data-lock 撤掉）  :: btnGoal="审核模式 关" lock=null plock=0
+PASS 12a 起点：新建对话后未锁定、5 个插件全开  :: lock=null btn="插件 5"
+PASS 12a1 AI 工作中审核模式不可配置（点「开」不发 config/set）  :: configSet 增量=0 roundsDisabled=true
+PASS 12b 轮次收口通知后 #popPlugin 立刻锁定  :: lock=true plock=1 text="本会话已开始工作，插件配置不可更改（新建对话后可调整）"
+PASS 12c 轮次收口后审核模式可配置（Goal 插件开着 → 不锁）  :: lock=null plock=0 text=""
+PASS 12d 轮次收口后 #goalRounds 恢复可编辑（运行态解除）  :: disabled=false
+PASS 12e 锁定时点插件条目不发的 config/set（不发无效请求）  :: configSet 增量=0
+PASS 13a 这一下点击确实发出去了（证明走的是「请求在路上」这条真实路径）  :: configSet 增量=1
+PASS 13b 失败回滚后 #popPlugin 仍是锁定态（没被陈旧基准冲成可点）  :: lock=true plock=1 text="本会话已开始工作，插件配置不可更改（新建对话后可调整）"
+PASS 13c 失败回滚不牵连审核模式（Goal 开着 → 仍可配置）  :: lock=null
+PASS 14a 再跑一轮（pluginsLocked 仍为 true）→ 插件保持锁定，不回到未锁定  :: popPlugin=true popGoal=null
+PASS 14b turn/begin、turn/end 本身不带锁定字段 → 锁定态不被清掉  :: lock=true plock=1
+PASS 15a session/config.runtime 把模型按钮退回配置值  :: "deepseek-flash"
+PASS 15b session/config.runtime 把思考强度按钮退回配置值（取下拉里的 label）  :: "高"
+PASS 15c 不带 runtime 的 session/config 不动模型按钮（缺字段保持现状）  :: "deepseek-v4-pro"
+SUMMARY total=29 fail=0
+exit code: 0
