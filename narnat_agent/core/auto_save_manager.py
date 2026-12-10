@@ -119,6 +119,8 @@ class AutoSaveManager:
             # 后到的一方不会覆盖先到的，而是自动另存为 "X (2)" 并回报实际落点。
             err = save_session(self._config.paths.narnat_dir, name, msgs,
                                plugins=self._mgr.plugin_states(),
+                               model=self._mgr.current_model(),
+                               thinking_effort=self._mgr.current_thinking(),
                                expected_signature="", result=out)
             actual = out.get("name")
             if actual and actual != name:

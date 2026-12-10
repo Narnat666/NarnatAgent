@@ -441,6 +441,8 @@ def save_session(narnat_dir: str, name: str,
                  last_summarized_at: Optional[int] = None,
                  expected_signature: Optional[str] = None,
                  plugins: Optional[Dict[str, bool]] = None,
+                 model: Optional[str] = None,
+                 thinking_effort: Optional[str] = None,
                  result: Optional[Dict[str, Any]] = None) -> str:
     """保存会话。返回 ""=成功，非空=可读失败原因。
 
@@ -489,6 +491,12 @@ def save_session(narnat_dir: str, name: str,
         "last_summarized_at": last_summarized_at if last_summarized_at is not None else existing.get("last_summarized_at"),
         # 会话级插件开关（旧文件没有这个键，由调用方在进入会话时回填）
         "插件": dict(plugins or {}),
+        # 会话级模型 / 思考强度（与「插件」同级，同属"会话自己的配置"）。
+        # None = 保留既有值（existing 没有则落 None）；调用方写当前会话内容时
+        # 必须显式传当前值，否则切模型后落盘会把「模型」字段抹回旧值。
+        "模型": model if model is not None else existing.get("模型"),
+        "思考强度": (thinking_effort if thinking_effort is not None
+                    else existing.get("思考强度")),
     }
     # ── 写入前冲突检测 + 落点选择 ──
     write_name, write_path, conflict, placeholder = name, path, False, False
@@ -1049,6 +1057,30 @@ def write_session_plugins(narnat_dir: str, name: str, parent: Optional[str],
     if not isinstance(data, dict):
         return f"会话文件格式非法（顶层应为对象）: {name}"
     data["插件"] = dict(plugins)
+    err, _raced = _write_session_json(path, data, None)
+    return err
+
+
+def write_session_model_thinking(narnat_dir: str, name: str, parent: Optional[str],
+                                 model: str, thinking_effort: str) -> str:
+    """把模型 / 思考强度写进会话文件（只改这两个顶层字段，原子替换）。返回 ""=成功，非空=错误
+
+    与 write_session_plugins 同一套路：只动「与会话内容无关的会话级配置」，
+    不走 save_session（后者要整份 messages）。调用方写完必须回刷状态对象的
+    _sig（否则下一次 _persist 会把自己人刚写的判成外部改动，另存 "X (2)"）。
+    """
+    path = _session_path(narnat_dir, name, parent=parent)
+    if not os.path.isfile(path):
+        return f"会话不存在: {name}"
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except (json.JSONDecodeError, UnicodeDecodeError, OSError, RecursionError) as e:
+        return f"会话文件读取失败: {e}"
+    if not isinstance(data, dict):
+        return f"会话文件格式非法（顶层应为对象）: {name}"
+    data["模型"] = model
+    data["思考强度"] = thinking_effort
     err, _raced = _write_session_json(path, data, None)
     return err
 

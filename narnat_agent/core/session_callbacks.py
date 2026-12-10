@@ -20,7 +20,7 @@ from ..config.session_store import (
     save_session, load_session, delete_session,
     list_sessions_tree, format_session_tree,
     format_session_summary, load_session_meta, session_exists,
-    validate_session_name, write_session_plugins,
+    validate_session_name, write_session_plugins, write_session_model_thinking,
     # 文件指纹 = 冲突检测的唯一口径。实现放在 config/session_store（save_session
     # 自己也要用它，顶层反向 import 会成环），这里作为模块级函数对外暴露：
     # 全仓凡是要签名的地方都从这里取，别各写一套。
@@ -422,6 +422,8 @@ class NoSession(SessionState):
         out: Dict[str, Any] = {}
         err = save_session(self._mgr.narnat_dir, name, msgs,
                            plugins=self._mgr.plugin_states(),
+                           model=self._mgr.current_model(),
+                           thinking_effort=self._mgr.current_thinking(),
                            expected_signature="", result=out)
         if err:
             return readable_save_error(err)
@@ -476,6 +478,8 @@ class NoSession(SessionState):
         try:
             err = save_session(self._mgr.narnat_dir, name, msgs,
                                plugins=self._mgr.plugin_states(),
+                               model=self._mgr.current_model(),
+                               thinking_effort=self._mgr.current_thinking(),
                                expected_signature="", result=out)
         except Exception:
             return None
@@ -517,6 +521,8 @@ class NoSession(SessionState):
         out: Dict[str, Any] = {}
         err = save_session(self._mgr.narnat_dir, name, msgs,
                            plugins=self._mgr.plugin_states(),
+                           model=self._mgr.current_model(),
+                           thinking_effort=self._mgr.current_thinking(),
                            expected_signature="", result=out)
         if err:
             _report_exit_save_error(err)
@@ -672,6 +678,8 @@ class RootSession(SessionState):
                            status=self._status or "active",
                            summary=self._summary,
                            plugins=self._mgr.plugin_states(),
+                           model=self._mgr.current_model(),
+                           thinking_effort=self._mgr.current_thinking(),
                            expected_signature=self._sig,
                            result=out)
         self._msg_count = len(msgs)
@@ -714,6 +722,8 @@ class RootSession(SessionState):
             out_new: Dict[str, Any] = {}
             err = save_session(self._mgr.narnat_dir, name, msgs,
                                plugins=self._mgr.plugin_states(),
+                               model=self._mgr.current_model(),
+                               thinking_effort=self._mgr.current_thinking(),
                                expected_signature="", result=out_new)
             if err:
                 return readable_save_error(err)
@@ -834,7 +844,9 @@ class RootSession(SessionState):
         err = save_session(self._mgr.narnat_dir, name, msgs, parent=self._name,
                            status="new", parent_msg_count=parent_msg_count,
                            last_summarized_at=parent_msg_count,
-                           plugins=self._mgr.plugin_states())
+                           plugins=self._mgr.plugin_states(),
+                           model=self._mgr.current_model(),
+                           thinking_effort=self._mgr.current_thinking())
         if err:
             return readable_save_error(err)
         new_msgs, err = load_session(self._mgr.narnat_dir, name, parent=self._name)
@@ -998,6 +1010,8 @@ class ChildSession(SessionState):
                            parent_msg_count=self._parent_msg_count,
                            last_summarized_at=self._last_summarized_at,
                            plugins=self._mgr.plugin_states(),
+                           model=self._mgr.current_model(),
+                           thinking_effort=self._mgr.current_thinking(),
                            expected_signature=self._sig,
                            result=out)
         self._msg_count = len(msgs)
@@ -1133,7 +1147,9 @@ class ChildSession(SessionState):
                            parent=self._parent, status="completed", summary=summary,
                            parent_msg_count=self._parent_msg_count,
                            last_summarized_at=self._last_summarized_at,
-                           plugins=self._mgr.plugin_states())
+                           plugins=self._mgr.plugin_states(),
+                           model=self._mgr.current_model(),
+                           thinking_effort=self._mgr.current_thinking())
         _report_save_error(err)
         # 这次写盘不经过 _persist，签名要跟着更新，否则后续 _persist 会把「自己
         # 刚写的」判成被外部改动，又另存一份 "X (2)"
@@ -1323,6 +1339,7 @@ class SessionManager:
         # 形态的命令只在输入提示符处被处理，天然不会撞上运行中。
         self._busy_check: Optional[Callable[[], bool]] = busy_check
         self._bind_plugins()
+        self._bind_model_thinking()
 
     def get_messages(self) -> List[Dict[str, Any]]:
         """返回 messages 的浅拷贝列表（供状态类读取/保存使用）"""
@@ -1412,29 +1429,12 @@ class SessionManager:
         """
         self._state = new_state
         self._bind_plugins()
-        # 模型 / 思考强度 / 审核模式都不是会话级持久配置，只是本次运行的临时值：
-        # 换会话统一回到 narnat.json（插件里改这几项只改内存，不写盘）。
-        self._reset_runtime_config()
+        # 模型 / 思考强度已改为会话级持久配置（像插件一样写进会话文件）：
+        # 换会话时由 _bind_model_thinking 按目标会话自己存的值绑定，不再弹回 json。
+        self._bind_model_thinking()
         # 审核模式不属于会话，只跟随 narnat.json「完成验证」：换会话时把 /goal
         # 的临时覆盖丢掉，界面按配置显示（需求：「进入其他会话时按 narnat.json 配置」）
         self._reset_goal_audit()
-
-    def _reset_runtime_config(self) -> None:
-        """把模型 / 思考强度恢复成构造时那份配置值（切会话时调用）。
-
-        为什么要有这一步：插件里切换模型与思考强度改成**只影响运行**（不写
-        narnat.json，避免每次改都弹「配置已修改，需要重启后端」）。既然不落盘，
-        它们的生存期就必须说清楚，否则会跨会话泄漏 —— 用户在 A 会话切到
-        model-b，切到 B 会话后仍在用 model-b，而界面上 B 会话显示的是 json 的
-        model-a（界面按快照走），两边不一致。
-
-        插件开关不在这里恢复：它由 `_bind_plugins()` 按 `_plugin_defaults`
-        （= 构造时那份 json 配置）绑定，游离态 / 新会话拿到的就是配置值。
-        """
-        if self._set_model is not None and self._model_config:
-            self._set_model(self._model_config)
-        if self._set_thinking_effort is not None and self._thinking_effort_config:
-            self._set_thinking_effort(self._thinking_effort_config)
 
     def _bind_plugins(self) -> None:
         """按当前会话绑定插件开关（switch_state 与构造时各调一次）。
@@ -1476,6 +1476,76 @@ class SessionManager:
         工具虽然没了，但审核模式开关本身仍在（界面上按「Goal 未启用」灰显只读）。
         """
         _apply_plugin_config(states)
+
+    def current_model(self) -> str:
+        """当前生效模型名（供各 save_session 调用点写「模型」字段）。"""
+        return (self._get_model or (lambda: ""))()
+
+    def current_thinking(self) -> str:
+        """当前生效思考强度（供各 save_session 调用点写「思考强度」字段）。"""
+        return (self._get_thinking_effort or (lambda: "high"))()
+
+    def _bind_model_thinking(self) -> None:
+        """按当前会话绑定模型 / 思考强度（switch_state 与构造时各调一次）。
+
+        与 _bind_plugins 同构，唯一区别是**不锁定**：
+        - 游离态：用配置快照（_model_config / _thinking_effort_config，即 json 值）
+        - 会话文件里有「模型」/「思考强度」字段：以它为准
+        - 旧会话没有该字段：用配置快照并立即回填会话文件，此后以实际对话为准
+
+        注意：模型名虽然出现在 system prompt 里，但这里**不重建** system prompt。
+        system 是缓存前缀的一部分，改它会让整段前缀缓存失效（用户多掏钱）；
+        实际请求的模型由「模型」字段决定，用户体验靠真实模型行为区分，不必靠
+        system 里的名字文字。
+        """
+        name, parent = self._state.session_name(), self._state.session_parent()
+        if not name:
+            model = self._model_config
+            thinking = self._thinking_effort_config
+            self._apply_model_thinking(model, thinking)
+            return
+        meta = load_session_meta(self.narnat_dir, name, parent=parent)
+        model = meta.get("模型")
+        thinking = meta.get("思考强度")
+        need_write = False
+        if not isinstance(model, str) or not model:
+            model = self._model_config
+            need_write = True
+        if not isinstance(thinking, str) or not thinking:
+            thinking = self._thinking_effort_config
+            need_write = True
+        self._apply_model_thinking(model, thinking)
+        if need_write:
+            # 回填会话文件 → 必须回刷指纹（同 _bind_plugins 回填插件的理由）
+            if not write_session_model_thinking(self.narnat_dir, name, parent,
+                                                model, thinking):
+                self._state._sig = session_signature(self.narnat_dir, name,
+                                                     parent=parent)
+
+    def _apply_model_thinking(self, model: str, thinking: str) -> None:
+        """把模型 / 思考强度施加到 AIConfig（唯一生效点）。"""
+        if model and self._set_model is not None:
+            self._set_model(model)
+        if thinking and self._set_thinking_effort is not None:
+            self._set_thinking_effort(thinking)
+
+    def _persist_session_model_thinking(self) -> str:
+        """把当前模型 / 思考强度写回当前会话文件；返回 ""=成功，非空=错误信息。
+
+        游离态无文件可写，直接成功。写完回刷状态对象的 _sig（理由同
+        _persist_session_plugins / _bind_model_thinking 的回填分支）。
+        """
+        session_name = self._state.session_name()
+        if not session_name:
+            return ""
+        parent = self._state.session_parent()
+        err = write_session_model_thinking(self.narnat_dir, session_name, parent,
+                                           self.current_model(),
+                                           self.current_thinking())
+        if not err:
+            self._state._sig = session_signature(self.narnat_dir, session_name,
+                                                 parent=parent)
+        return err
 
     @property
     def _goal_enabled(self) -> bool:
@@ -1727,8 +1797,9 @@ class SessionManager:
 
         persist=False（插件侧）只改内存，不写 narnat.json —— 写了会触发
         扩展宿主的配置监视器弹「配置文件已修改，需要重启后端」，而这一项
-        本来就不需要重启。切会话时由 `_reset_runtime_config` 回到配置值。
-        终端形态（persist=True）行为完全不变：写盘，重启后仍是用户选的档位。
+        本来就不需要重启。思考强度是**会话级**的：切会话时读目标会话文件
+        自己的值，改完写回当前会话文件（不锁定）。
+        终端形态（persist=True）额外写盘 narnat.json，重启后仍是用户选的档位。
         """
         options = self._thinking_options
         if not effort:
@@ -1741,6 +1812,9 @@ class SessionManager:
             return f"无效值: {effort_lower}（可用: {available}）"
         if self._set_thinking_effort:
             self._set_thinking_effort(effort_lower)
+        # 会话级持久化：思考强度写回当前会话文件（游离态无文件则跳过）。
+        # 不锁定，AI 没在跑就能改；写失败不阻断切换本身，如实回报即可。
+        self._persist_session_model_thinking()
         text = f"思考强度已切换为: {options[effort_lower]}"
         if not persist:
             # 不写盘就没有「写回失败」这回事，也不该出现「仅本次会话有效」——
@@ -1751,7 +1825,12 @@ class SessionManager:
             data.setdefault("智能体", {}).setdefault("思考", {})["强度"] = effort_lower
 
         err = _persist_config(self._config_dir, _mutate)
-        return f"{text}（{err}，仅本次会话有效）" if err else text
+        if err:
+            return f"{text}（{err}，仅本次会话有效）"
+        # 写盘成功 → 同步配置快照：游离态/新建对话用快照当 json 默认值，
+        # 不更新的话「改完 json → 退出会话」会回到构造时那份旧快照。
+        self._thinking_effort_config = effort_lower
+        return text
 
     def on_list_thinking_options(self) -> list:
         return list(self._thinking_options.keys())
@@ -1791,8 +1870,10 @@ class SessionManager:
 
         persist=False（插件侧）只改内存，不写 narnat.json —— 写了会触发
         扩展宿主的配置监视器弹「配置文件已修改，需要重启后端」，而换模型
-        本来就不需要重启。切会话时由 `_reset_runtime_config` 回到配置值。
-        终端形态（persist=True）行为完全不变：写盘，重启后仍是用户选的模型。
+        本来就不需要重启。模型是**会话级**的：切会话时读目标会话文件自己的值，
+        改完写回当前会话文件（不锁定）。**不重建 system prompt**：system 是缓存
+        前缀的一部分，动它会让整段缓存失效（用户多掏钱）。
+        终端形态（persist=True）额外写盘 narnat.json，重启后仍是用户选的模型。
         """
         options = list(self._model_options or [])
         if not name:
@@ -1809,6 +1890,10 @@ class SessionManager:
             return f"无效值: {target}（可用: {available}）"
         if self._set_model:
             self._set_model(matched)
+        # 会话级持久化：模型写回当前会话文件（游离态无文件则跳过）。
+        # 不锁定，AI 没在跑就能改。**不重建 system prompt**：system 是缓存
+        # 前缀的一部分，动它会让整段缓存失效（用户多掏钱）。
+        self._persist_session_model_thinking()
         if not persist:
             return f"设置成功：{matched}"
 
@@ -1819,6 +1904,8 @@ class SessionManager:
         if err:
             # 写回失败时不得显示"设置成功"误导：本次会话已切换，但配置未持久化
             return f"已切换为 {matched}，但{err}，仅本次会话有效"
+        # 写盘成功 → 同步配置快照（理由同 on_thinking 的 _thinking_effort_config）。
+        self._model_config = matched
         return f"设置成功：{matched}"
 
     def on_list_model_names(self) -> list:
