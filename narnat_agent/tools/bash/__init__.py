@@ -1,12 +1,11 @@
 """Shell工具 —— 纯管道，AI写什么就执行什么
 
-Windows用 cmd.exe 子进程执行（shell=True），Linux/macOS用bash -c。
-Windows下 python -c 载荷绕过cmd直接执行（多行/%/&/|等无需转义，见 _try_extract_py_code）。
-AI自己负责写正确语法，我们只管送达和返回。
+Windows 用 PowerShell 执行（优先 pwsh 7，回退系统自带 Windows PowerShell 5.1），
+Linux/macOS 用 bash -c。命令原样交给 shell 自己解释，框架不做任何语法改写；
+超时/ESC 杀整棵进程树；报错原样返回；workdir 决定本次命令的起始目录。
 """
 
 import os
-import re
 import subprocess
 import sys
 import threading
@@ -31,20 +30,16 @@ class BashRuntime:
     RE_DELETE = safety.RE_DELETE
     RE_GIT = safety.RE_GIT
 
-    # 识别 `python -c "code"` 形态（py/python3/pythonw及全路径），用于绕过cmd直执行。
-    # exe: 解释器名或路径（可带盘符/空格，不可带引号）；flags: -c 前的真实旗标
-    # （排除 -c/-m 自身及引号开头项）；tail: -c 后的整段载荷（re.S 允许多行）。
-    RE_PY_C_DIRECT = re.compile(
-        r"^(?i:(?P<exe>(?:[A-Za-z]:)?[\w.\\/ -]*?py(?:thon)?\d*(?:w)?(?:\.exe)?))"
-        r"(?P<flags>(?:\s+(?:-(?!c\b|m\b)\S+|[^\s\"-]\S+))*)\s+-c\s+(?P<tail>.+)$",
-        re.S,
-    )
-
     # 子进程环境变量：强制 UTF-8 编码，解决 Windows 下 Python print emoji 等
-    # Unicode 字符在 GBK 代码页下报 UnicodeEncodeError 的问题
+    # Unicode 字符在 GBK 代码页下报 UnicodeEncodeError 的问题。
+    # NO_COLOR=1：pwsh 7 默认给报错/表格输出加 ANSI 色码（\x1b[31;1m…），
+    # 管道里也不去掉，AI 看到的就是 [31;1mGet-Item: \x1b… 这类噪音；
+    # 环境变量关掉它（与 dsh pwsh-local 的 ENV_OVERRIDES 同款），
+    # 不改命令文本——$PSStyle.OutputRendering 属于往命令里加语句。
     utf8_env = os.environ.copy()
     utf8_env["PYTHONIOENCODING"] = "utf-8"
     utf8_env["PYTHONUTF8"] = "1"
+    utf8_env["NO_COLOR"] = "1"
 
     # 当前运行的前台进程（agent层ESC打断后可调用kill_active杀掉）
     active_proc: Optional[subprocess.Popen] = None
@@ -56,7 +51,7 @@ class BashRuntime:
     # 读线程收尾宽限（秒），供 _drain_readers 共享一个截止（详见该函数）
     DRAIN_GRACE = 0.3
 
-    PLATFORM_LABEL = "Windows(cmd)" if sys.platform == "win32" else "Linux/macOS(bash)"
+    PLATFORM_LABEL = "Windows(PowerShell)" if sys.platform == "win32" else "Linux/macOS(bash)"
 
     # Windows 子进程使用独立（无窗口）控制台：否则子进程内 chcp/cls 等直写
     # 控制台的命令会清掉用户终端屏幕（WT 清可见区、conhost 清全缓冲）；
@@ -66,113 +61,6 @@ class BashRuntime:
     WIN_NO_WINDOW = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
 
 
-def _scan_code_suffix(tail: str):
-    """扫描 tail（以引号开头的 -c 载荷），定位引号闭合处并剥离后缀。
-
-    返回 (code_tail, suffix)。引号闭合后允许：空白、`2>&1`（剥离，语义等价）、
-    `|`/`>`（作为 suffix 返回）。其余形态（追加参数等）返回原 tail 交由
-    endswith 守卫回退。引号内按 POSIX 转义规则跳过（\\X 均在引号内）。
-    """
-    j = 1
-    while j < len(tail):
-        ch = tail[j]
-        if ch == "\\" and j + 1 < len(tail):
-            j += 2  # POSIX转义: \X 均在引号内
-            continue
-        if ch == '"':
-            # 引号闭合：跳过空白与 2>&1，找 | / >
-            k = j + 1
-            while k < len(tail):
-                while k < len(tail) and tail[k] in " \t":
-                    k += 1
-                if k + 4 <= len(tail) and tail[k : k + 4] == "2>&1":
-                    k += 4
-                    continue
-                break
-            if k >= len(tail):
-                return tail[: j + 1], None  # 纯 code（仅空白/2>&1 尾随）
-            if tail[k] in "|>":
-                return tail[: j + 1], tail[k:]
-            # 引号后有其他 token（追加参数/& 后续命令等）→ 回退。
-            # 返回空串后缀（而非 None）与"纯 code"出口区分：调用方的
-            # endswith('"') 兜底在追加 token 恰以引号结尾（如 `... & echo "x"`）
-            # 时会误放行，把整段当 -c 载荷直执行、后续命令被静默吞掉。
-            return tail, ""
-        j += 1
-    return tail, None
-
-
-def _parse_suffix(suffix: str):
-    """解析后缀（suffix[0] 为 '|' 或 '>'）。返回 None 表示形态不支持（回退cmd）。
-
-    支持: `| cmd`(单层、不含<>|&)、`> file`、`>> file`、`> "带空格路径"`、`>nul`。
-    """
-    rest = suffix[1:].strip()
-    if not rest:
-        return None
-    if suffix[0] == "|":
-        if any(c in rest for c in "<>|&"):
-            return None  # 嵌套管道/重定向组合 → 回退
-        return ("pipe", rest)
-    # 重定向
-    mode = "w"
-    if rest.startswith(">"):
-        rest = rest[1:].strip()
-        mode = "a"
-        if not rest:
-            return None
-    if rest.lower() == "nul":
-        return ("discard",)
-    if rest.startswith('"'):
-        end = rest.find('"', 1)
-        if end == -1 or rest[end + 1 :].strip():
-            return None
-        return (mode, rest[1:end])
-    # 裸路径：单 token（cmd 裸路径不能含空格）
-    toks = rest.split(None, 1)
-    if len(toks) > 1:
-        return None
-    return (mode, toks[0])
-
-
-def _try_extract_py_code(seg: str):
-    """识别 `python -c "code"` 形态的段。命中返回 (exe, flags, code_tail, spec)，否则 None。
-
-    spec: None 无后缀 | ('pipe', cmd) | ('w'|'a', path) | ('discard',)
-    仅当 -c 后为双引号包裹（允许尾随 2>&1、|管道、>重定向等AI高频后缀）、
-    解释器可解析且实为 .exe 时走直执行路径；其余一律回退 cmd 原路径，零回归。
-
-    尾随 ` 2>&1` 剥离：工具本就合并展示 stdout+stderr，语义等价。
-    """
-    m = BashRuntime.RE_PY_C_DIRECT.match(seg)
-    if not m:
-        return None
-    exe, flags, tail = m.group("exe"), m.group("flags"), m.group("tail")
-    tail = tail.strip()
-    if len(tail) < 2 or not tail.startswith('"'):
-        return None
-    # 引号闭合处扫描：剥离 2>&1、识别 |管道 / >重定向后缀
-    code_tail, suffix = _scan_code_suffix(tail)
-    if suffix is not None:
-        spec = _parse_suffix(suffix)
-        if spec is None:
-            return None  # 不支持的后缀形态 → 回退cmd
-    else:
-        spec = None
-    if not code_tail.endswith('"'):
-        return None
-    import shutil
-    resolved = shutil.which(exe)
-    if resolved is None:
-        return None
-    base = os.path.splitext(os.path.basename(resolved))[0].lower()
-    if not re.fullmatch(r"py(?:thon)?\d*(?:w)?", base):
-        return None  # 非python解释器（如 spy.exe 等误命中）→ 交给cmd
-    ext = os.path.splitext(resolved)[1].lower()
-    if ext not in ("", ".exe"):
-        return None  # .bat垫片等 → 交给cmd处理
-    return exe, flags, code_tail, spec
-
 # （以上模块级状态已收敛为 BashRuntime 类成员）
 
 DEFINITION = {
@@ -180,9 +68,10 @@ DEFINITION = {
     "function": {
         "name": "Shell",
         "description": (
-            f"本地Shell — 在{BashRuntime.PLATFORM_LABEL}执行命令。"
-            "每次调用都是新进程：cd 与 set/export 不作用于后续调用，"
-            "换目录的写法是 'cd X && 命令'；Windows cmd 只执行命令的第一行。"
+            f"本地Shell — 在{BashRuntime.PLATFORM_LABEL}执行命令，命令原样交给该 shell 解释执行。"
+            "每次调用都是新进程：cd 与环境变量不作用于后续调用，需要指定目录请用 workdir。"
+            "Linux/macOS 为 bash 语法；Windows 为 PowerShell 语法（路径写 C:\\...，变量写 $env:NAME）。"
+            "长输出超出 max_output_chars 时保留首尾，完整输出落盘并在提示中给出路径。"
             "前台同步返回输出，支持后台任务。"
         ),
         "parameters": {
@@ -191,6 +80,10 @@ DEFINITION = {
                 "command": {
                     "type": "string",
                     "description": "命令。前台执行或 background=true 时必填；bg 管理操作可省略。",
+                },
+                "workdir": {
+                    "type": "string",
+                    "description": "本次命令的工作目录（绝对路径，或相对当前目录的路径）。省略则用当前目录。",
                 },
                 "timeout": {
                     "type": "integer",
@@ -250,6 +143,64 @@ def _find_executable(*names: str) -> Optional[str]:
     return None
 
 
+# PowerShell 编码前导：Windows 下 PowerShell 5.1 的 [Console]::OutputEncoding 默认是
+# 控制台 OEM 代码页（简中=936/GBK），输出到管道会给 GBK 字节，而本工具统一按 UTF-8
+# 解码 → 中文乱码。命令前先钉死输出编码为 UTF-8（与 dsh pwsh-local 同款做法）；
+# $ProgressPreference 关进度流，否则 5.1 首次加载模块会把进度记录（CLIXML）写到
+# stderr，混进报错正文。两条语句用 `; ` 连在第 1 行，PS 报错的行号仍是"行:1"。
+POWERSHELL_PREAMBLE = (
+    "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
+    "$ProgressPreference = 'SilentlyContinue'; "
+)
+
+
+def _powershell_exe() -> Optional[str]:
+    """解析 PowerShell 可执行文件：pwsh 7 优先，回退系统自带 Windows PowerShell 5.1。
+
+    顺序对齐 dsh pwsh-local：固定安装位（%ProgramFiles%\\PowerShell\\7）→ PATH 里的
+    pwsh（含 Microsoft Store 安装）→ 系统自带 5.1（%SystemRoot%\\System32\\WindowsPowerShell\\v1.0）。
+    """
+    import shutil
+    program_files = os.environ.get("ProgramFiles", r"C:\Program Files")
+    system_root = os.environ.get("SystemRoot", r"C:\Windows")
+    candidates = [
+        os.path.join(program_files, "PowerShell", "7", "pwsh.exe"),
+        shutil.which("pwsh"),
+        os.path.join(system_root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
+        shutil.which("powershell"),
+    ]
+    for candidate in candidates:
+        if candidate and os.path.isfile(candidate):
+            return candidate
+    return None
+
+
+def _shell_argv(command: str) -> Optional[list]:
+    """当前平台的 shell 启动 argv：命令原样作为最后一项传入，不做任何改写。
+
+    找不到可用 shell 返回 None（调用方据此给出错误文案）。
+    """
+    if sys.platform == "win32":
+        exe = _powershell_exe()
+        if exe is None:
+            return None
+        return [
+            exe, "-NoLogo", "-NoProfile", "-NonInteractive",
+            "-Command", POWERSHELL_PREAMBLE + command,
+        ]
+    shell = _find_executable("bash", "sh")
+    if shell is None:
+        return None
+    return [shell, "-c", command]
+
+
+def _shell_missing_message() -> str:
+    """shell 不可用时的报错文案。"""
+    if sys.platform == "win32":
+        return "未找到 PowerShell"
+    return "未找到 bash/sh"
+
+
 def _decode_line(line: bytes) -> str:
     """单行解码：utf-8 严格 → gbk 严格 → utf-8 replace 兜底。"""
     if not line:
@@ -299,92 +250,6 @@ def _decode_output(raw: bytes) -> str:
         # 整段两级严格解码全失败 → 逐行判定，避免 GBK 段被 replace 打烂
         return _decode_mixed_lines(raw)
     return raw.decode("utf-8", errors="replace")
-
-
-def _split_commands(command: str) -> list:
-    """在引号外、括号组外按 && 和 || 分割，返回 [(op, cmd), ...]。
-    op: '' 表示首段，'&&' 或 '||' 表示后续段。
-
-    括号内的 &&/|| 不分割：cmd/bash 中 () 是分组语法，
-    (a && b) 是一个整体命令，拆开会导致语法错误。
-    ^ 转义（cmd）：^ 后一字符是字面量，跳过不参与括号深度和分割。
-    """
-    splits = []  # [(pos, '&&'|'||')]
-    in_quote = False
-    paren_depth = 0
-    i = 0
-    n = len(command)
-    while i < n:
-        ch = command[i]
-        if ch == '"':
-            in_quote = not in_quote
-        elif not in_quote:
-            if ch == "^" and i + 1 < n:
-                i += 1  # cmd转义: 跳过后一字符（^&、^( 等为字面量）
-            elif ch == "(":
-                paren_depth += 1
-            elif ch == ")":
-                paren_depth = max(paren_depth - 1, 0)
-            elif paren_depth == 0 and i + 1 < n:
-                two = command[i:i+2]
-                if two in ("&&", "||"):
-                    splits.append((i, two))
-                    i += 1
-        i += 1
-
-    if not splits:
-        return [("", command.strip())]
-
-    result = [("", command[:splits[0][0]].strip())]
-    for j, (pos, op) in enumerate(splits):
-        next_pos = splits[j+1][0] if j + 1 < len(splits) else len(command)
-        result.append((op, command[pos+2:next_pos].strip()))
-    return result
-
-
-def _is_cd_command(cmd: str) -> bool:
-    """判断是否为 cd/chdir 命令（仅纯cd，不含 &/|/; 等复合操作符）"""
-    lower = cmd.lower().strip()
-    # 拒绝复合命令：含 & | && || ;
-    # bash 的 ; 也是命令分隔符：`cd /tmp; ls` 若被误判为纯cd，
-    # 会执行 os.chdir("/tmp; ls") 整体失败；cmd 虽不认 ; 作分隔符，
-    # 但这类写法在 cmd 下本就不是合法cd，放行到子进程执行同样合理
-    if "&" in cmd or "|" in cmd or ";" in cmd:
-        return False
-    # 重定向不是纯cd：`cd /tmp > f` 的目标是重定向文件，不是目录
-    if ">" in cmd or "<" in cmd:
-        return False
-    # 多行命令不是纯cd：换行在 cmd/bash 下是命令分隔符（cmd 执行首行、
-    # bash 逐行执行）。误判会让整条多行命令被拦截、一行未执行
-    if "\n" in cmd or "\r" in cmd:
-        return False
-    # cmd 无空格简写: cd..(父目录)、cd...(祖父目录)、cd\(根目录)
-    if lower in ("cd..", "cd...", "chdir..", "chdir...", "cd\\", "chdir\\"):
-        return True
-    return lower.startswith("cd ") or lower == "cd" or lower.startswith("chdir ") or lower == "chdir"
-
-
-def _extract_cd_path(cmd: str) -> Optional[str]:
-    """从 cd 命令中提取目标路径，处理 /d 等cmd标志。
-    返回 None 表示无参数cd（仅显示当前目录，不切换）。"""
-    # cmd 无空格简写: cd.. → 父目录、cd... → 祖父目录、cd\ → 当前盘根目录
-    stripped = cmd.strip().lower()
-    if stripped in ("cd..", "chdir.."):
-        return ".."
-    if stripped in ("cd...", "chdir..."):
-        return os.path.join("..", "..")
-    if stripped in ("cd\\", "chdir\\"):
-        return "\\"
-    parts = cmd.split(None, 1)
-    if len(parts) < 2:
-        return None  # 无参数cd：仅显示当前目录，不切换
-    args = parts[1]
-    # 去掉cmd的 /d 标志
-    if args.lower().startswith("/d "):
-        args = args[3:].strip()
-    # 展开环境变量（%TEMP%、%USERPROFILE% 等，与cmd行为一致）和 ~（bash语义；
-    # Windows下 expanduser 对非~开头路径原样返回，无副作用）
-    return os.path.expanduser(os.path.expandvars(args.strip('"')))
 
 
 def _kill_proc_tree(proc: subprocess.Popen):
@@ -452,6 +317,7 @@ def _truncate_output(text: str, max_chars: int) -> str:
 
 def execute(
     command: str = None,
+    workdir: str = None,
     timeout: int = 120,
     max_output_chars: int = 4000,
     max_output_tokens: int = None,
@@ -461,10 +327,10 @@ def execute(
     _tool_context=None,
 ) -> str:
     """
-    执行shell命令。AI写什么就执行什么，不做翻译。
+    执行shell命令。AI写什么就执行什么，不做任何改写。
 
-    Windows: 持久化cmd会话，命令直写stdin，行为与真实cmd窗口一致。
-    Linux/macOS: bash -c 子进程。
+    Windows: PowerShell（优先 pwsh 7，回退 Windows PowerShell 5.1）；
+    Linux/macOS: bash -c。每次调用都是新进程，cd/变量不跨调用。
 
     前台（默认）: command 同步执行，返回 stdout + stderr + 退出码。
     后台: background=true 提交后台任务（立即返回 bgN，结果落盘会话专属临时目录，
@@ -472,6 +338,7 @@ def execute(
 
     Args:
         command: shell命令（前台必填；background=true 提交时必填；bg 操作可省略）
+        workdir: 本次命令的工作目录（绝对路径或相对当前目录；省略=当前目录）
         timeout: 超时秒数（前台=命令超时；bg=wait 时=最长等待秒数）
         max_output_chars: 返回内容最大字符数，正整数，默认4000（仅前台生效）
         max_output_tokens: max_output_chars 的别名（字符数语义），两者同传以本参数为准
@@ -531,6 +398,7 @@ def execute(
             if tc is not None:
                 tc.pending_delete.append(("Shell", {
                     "command": command,
+                    "workdir": workdir,
                     "timeout": timeout,
                     "max_output_chars": max_output_chars,
                     "background": background,
@@ -542,7 +410,8 @@ def execute(
     # ── 后台任务分发（bg 参数）：独立模块实现，前台逻辑不变 ──
     if background or bg:
         from ..background import bg_execute
-        return bg_execute(command, timeout, background, bg, id, _tool_context)
+        return bg_execute(command, timeout, background, bg, id, _tool_context,
+                          workdir=workdir)
 
     if not command:
         return error_line("command为空")
@@ -553,69 +422,60 @@ def execute(
     if _tool_context and _tool_context.max_timeout_seconds > 0:
         timeout = min(timeout, _tool_context.max_timeout_seconds)
 
-    # ═════════════════════════════════════════════════════════════
-    # Windows: cmd /c 子进程（stdin 隔离为 DEVNULL，防止挂起子进程偷吃ESC）
-    # ═════════════════════════════════════════════════════════════
-    if sys.platform == "win32":
-        # 入口清零：上轮残留的ESC中断标志不污染本轮（覆盖单段/多段全部子路径）
-        BashRuntime.interrupted = False
-
-        # 单段 cd：子进程内 cd 无副作用（执行完即退出），照常执行并附提示引导。
-        # 不拦截：误判会让整条命令不执行，代价大于收益
-        cd_hint = _is_cd_command(command)
-
-        # 多段命令(&&/||)由Python端拆分后逐段执行
-        segments = _split_commands(command)
-        if len(segments) > 1:
-            return _execute_segments(segments, timeout, max_output_chars, _tool_context)
-
-        # python -c "code" 形态：绕过cmd直执行，多行/%/&/|等原样传给解释器
-        # 尾随AI高频后缀（2>&1、|管道、>重定向）已剥离，一并直执行
-        py = _try_extract_py_code(segments[0][1])
-        if py is not None:
-            exe, flags, code_tail, spec = py
-            if spec is None:
-                rc, out, err, status = _execute_py_direct(
-                    exe, flags, code_tail, timeout, max_output_chars
-                )
-            else:
-                rc, out, err, status = _execute_py_suffixed(
-                    exe, flags, code_tail, spec, timeout, max_output_chars
-                )
-            return _format_result(rc, out, err, status, timeout, max_output_chars)
-
-        result = _execute_win32(command, timeout, max_output_chars)
-        return _with_multiline_hint(_with_cd_hint(result, cd_hint), command)
+    cwd = _resolve_workdir(workdir)
+    if cwd is None:
+        return error_line(f"workdir不存在或不是目录: {workdir}")
 
     # ═════════════════════════════════════════════════════════════
-    # Linux/macOS: bash -c 子进程（原有逻辑）
+    # 本地执行：命令原样交给当前平台的 shell（Windows=PowerShell，其他=bash）
     # ═════════════════════════════════════════════════════════════
-    shell = _find_executable("bash", "sh")
-    if shell is None:
-        return error_line("未找到 bash/sh")
+    return _execute_local(command, timeout, max_output_chars, cwd)
 
-    # 单段 cd：子进程内 cd 无副作用，照常执行并附提示引导（不拦截）
-    cd_hint = _is_cd_command(command)
 
-    # 多段命令(&&/||)由Python端拆分后逐段执行
-    segments = _split_commands(command)
-    if len(segments) > 1:
-        return _execute_segments(segments, timeout, max_output_chars, _tool_context)
+def _resolve_workdir(workdir: Optional[str]) -> Optional[str]:
+    """解析本次调用的工作目录：省略=当前目录；相对路径按当前目录解析。
 
-    shell_cmd = [shell, "-c", command]
+    返回绝对路径；目录不存在/不是目录返回 None（调用方报错，不执行命令）。
+    只作为子进程 cwd 传入，绝不改变 agent 进程自身的 cwd。
+    """
+    if workdir is None or (isinstance(workdir, str) and not workdir.strip()):
+        return os.getcwd()
+    try:
+        path = os.path.expanduser(str(workdir).strip().strip('"'))
+        if not os.path.isabs(path):
+            path = os.path.join(os.getcwd(), path)
+        path = os.path.normpath(path)
+        return path if os.path.isdir(path) else None
+    except (OSError, ValueError):
+        return None
 
-    # 用新进程组，确保能 killpg 杀整棵树
-    # stdin 隔离为 DEVNULL：Shell 是纯管道语义（不支持交互，交互走
-    # terminal/serial 工具），且挂起子进程继承控制台 stdin 会偷吃用户
-    # 的 ESC 按键导致打断失效（同 Windows 分支的修复）
+
+def _execute_local(command: str, timeout: int, max_output_chars: int, cwd: str) -> str:
+    """本地执行一条命令：argv 交给 shell，输出/退出码原样回收。
+
+    命令文本不做任何改写（除 Windows 下必需的 UTF-8 编码前导，见
+    POWERSHELL_PREAMBLE）；超时/ESC 由 _collect_proc_output 杀掉整棵进程树；
+    stdin 隔离为 DEVNULL（Shell 是纯管道语义，交互走 terminal/serial）。
+    """
+    argv = _shell_argv(command)
+    if argv is None:
+        return error_line(_shell_missing_message())
+
+    # 入口清零：上轮残留的ESC中断标志不污染本轮。必须在 Popen 之前清零
+    # （清零之后再没有"已设标志未被执行"的窗口）；清零放到 Popen 之后会丢打断。
+    BashRuntime.interrupted = False
+
     try:
         proc = subprocess.Popen(
-            shell_cmd,
+            argv,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            cwd=os.getcwd(),
-            start_new_session=True,
+            cwd=cwd,
+            # Unix 用新进程组（killpg 杀整棵树）；Windows 忽略此参数，
+            # 改由 _kill_proc_tree 走 taskkill /T /F
+            start_new_session=(sys.platform != "win32"),
+            creationflags=BashRuntime.WIN_NO_WINDOW,
             env=BashRuntime.utf8_env,
         )
     except FileNotFoundError as e:
@@ -624,114 +484,8 @@ def execute(
         # ValueError: 命令含NUL等非法字符时 Popen 拒绝启动
         return error_line(f"启动失败: {e}")
 
-    with BashRuntime.active_proc_lock:
-        BashRuntime.active_proc = proc
-
-    try:
-        stdout_chunks = []
-        stderr_chunks = []
-
-        def _reader(stream, chunks):
-            try:
-                while True:
-                    data = stream.read(4096)
-                    if not data:
-                        break
-                    chunks.append(data)
-            except Exception:
-                pass
-
-        t_out = threading.Thread(
-            target=_reader, args=(proc.stdout, stdout_chunks), daemon=True
-        )
-        t_err = threading.Thread(
-            target=_reader, args=(proc.stderr, stderr_chunks), daemon=True
-        )
-        for t in (t_out, t_err):
-            t.start()
-
-        BashRuntime.interrupted = False  # 入口清零：上轮残留的中断标志不污染本轮
-        deadline = time.time() + timeout
-        timed_out = False
-        was_interrupted = False
-
-        while proc.poll() is None:
-            if time.time() >= deadline:
-                timed_out = True
-                break
-            if BashRuntime.interrupted:
-                was_interrupted = True
-                BashRuntime.interrupted = False
-                break
-            time.sleep(0.05)
-
-        # 先杀进程树再收尾输出："超时/中断"的语义是命令已被终止。
-        # 若先 join 读线程，进程在 join 窗口内自然跑完时会输出完整结果
-        # 却仍标注"已终止"，语义矛盾且每次超时白等收尾宽限。
-        if was_interrupted or timed_out:
-            _kill_proc_tree(proc)
-            proc.wait(timeout=5)
-
-        _drain_readers(t_out, t_err)
-
-        stdout = b"".join(stdout_chunks)
-        stderr = b"".join(stderr_chunks)
-
-        if was_interrupted:
-            parts = []
-            out = _decode_output(stdout)
-            if out.strip():
-                parts.append(out.strip())
-            err = _decode_output(stderr)
-            if err.strip():
-                parts.append(f"[stderr]\n{err.strip()}")
-            parts.append("[用户中断]")
-            return _truncate_output("\n".join(parts), max_output_chars)
-
-        if timed_out:
-            parts = []
-            out = _decode_output(stdout)
-            if out.strip():
-                parts.append(out.strip())
-            err = _decode_output(stderr)
-            if err.strip():
-                parts.append(f"[stderr]\n{err.strip()}")
-            parts.append(tag_error(f"[超时: 命令执行超过{timeout:.0f}秒，已终止]"))
-            return _truncate_output("\n".join(parts), max_output_chars)
-
-        # 退出码 0 不输出：无退出码行即成功（与多段路径、dsh 一致）。
-        # AI 从「有没有这行」就能判断，写出来属可推导的冗余。
-        parts = [] if proc.returncode == 0 else [rc_line(proc.returncode)]
-        out = _decode_output(stdout)
-        if out.strip():
-            parts.append(out.strip())
-        err = _decode_output(stderr)
-        if err.strip():
-            parts.append(f"[stderr]\n{err.strip()}")
-        return _with_cd_hint(_truncate_output("\n".join(parts), max_output_chars), cd_hint)
-    finally:
-        with BashRuntime.active_proc_lock:
-            BashRuntime.active_proc = None
-
-
-def _with_cd_hint(result: str, cd_hint: bool) -> str:
-    """单段 cd 命令的结果附提示：命令已照常执行，但 cd 不作用于后续命令。
-
-    不拦截：判断正则一旦误判，整条命令不执行（代价远大于收益）。
-    """
-    if not cd_hint:
-        return result
-    return f"{result}\n[提示: cd 仅对本次命令生效，当前目录仍为 {os.getcwd()}]"
-
-
-def _with_multiline_hint(result: str, command: str) -> str:
-    """Windows 多行命令的结果附提示：cmd 仅执行首行，其余行被丢弃。
-
-    Linux/macOS（bash -c 多行逐行执行）与 python -c 直执行路径不加。
-    """
-    if sys.platform != "win32" or ("\n" not in command and "\r" not in command):
-        return result
-    return f"{result}\n[提示: 命令含换行符，仅第 1 行被执行]"
+    rc, out, err, status = _collect_proc_output(proc, timeout, max_output_chars)
+    return _format_result(rc, out, err, status, timeout, max_output_chars)
 
 
 def _collect_proc_output(proc: subprocess.Popen, timeout: int, max_output_chars: int):
@@ -818,354 +572,10 @@ def _format_result(rc: int, out: str, err: str, status: str,
             parts.append(f"[stderr]\n{err.strip()}")
         parts.append(tag_error(f"[超时: 命令执行超过{timeout:.0f}秒，已终止]"))
     else:
-        # 退出码 0 不输出：无退出码行即成功（同单段 Windows 路径）
+        # 退出码 0 不输出：无退出码行即成功
         parts = [] if rc == 0 else [rc_line(rc)]
         if out.strip():
             parts.append(out.strip())
         if err.strip():
             parts.append(f"[stderr]\n{err.strip()}")
     return _truncate_output("\n".join(parts), max_output_chars)
-
-
-def _execute_win32(command: str, timeout: int, max_output_chars: int) -> str:
-    """Windows: shell=True 起子进程。cmd 交互式解析（引号按用户预期处理），
-    stdin 隔离为 DEVNULL：防止挂起子进程（cooked 行读共享控制台输入队列）
-    偷吃用户的 ESC 按键导致打断失效；DEVNULL 对读 stdin 的工具立即返回
-    EOF 而不阻塞（不读 stdin 的工具不受影响）。"""
-    try:
-        proc = subprocess.Popen(
-            command,
-            shell=True,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            cwd=os.getcwd(),
-            creationflags=BashRuntime.WIN_NO_WINDOW,
-            env=BashRuntime.utf8_env,
-        )
-    except FileNotFoundError as e:
-        return error_line(f"cmd.exe未找到: {e}")
-    except (OSError, ValueError) as e:
-        # ValueError: 命令行含NUL等非法字符时 Popen 拒绝启动
-        return error_line(f"启动失败: {e}")
-
-    rc, out, err, status = _collect_proc_output(proc, timeout, max_output_chars)
-    return _format_result(rc, out, err, status, timeout, max_output_chars)
-
-
-def _execute_py_direct(exe: str, flags: str, tail: str,
-                       timeout: int, max_output_chars: int, cwd: str = ""):
-    """绕过cmd直接CreateProcess执行 python -c 载荷（shell=False）。
-
-    载荷由 CommandLineToArgvW 规则解析：双引号内的换行/%/&/|/<等一律字面
-    传给解释器，从根上规避 cmd 吞多行、改写特殊字符的问题。
-    stdin 隔离为 DEVNULL（同 _execute_win32 的 ESC 偷吃防护）。
-    返回 (rc, out, err, status)，格式与 _collect_proc_output 一致。
-    """
-    try:
-        proc = subprocess.Popen(
-            f'"{exe}"{flags} -c {tail}',
-            shell=False,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            cwd=cwd or os.getcwd(),
-            creationflags=BashRuntime.WIN_NO_WINDOW,
-            env=BashRuntime.utf8_env,
-        )
-    except (OSError, ValueError) as e:
-        # ValueError: 载荷含NUL等非法字符时 Popen 拒绝启动
-        return (1, "", f"启动失败: {e}", "ok")
-    return _collect_proc_output(proc, timeout, max_output_chars)
-
-
-def _execute_py_suffixed(exe: str, flags: str, tail: str, spec,
-                         timeout: int, max_output_chars: int, cwd: str = ""):
-    """直执行 python -c 并处理尾随后缀（|管道 / >重定向）。
-
-    spec: ('pipe', cmd) | ('w'|'a', path) | ('discard',)
-    返回 (rc, out, err, status)，格式与 _collect_proc_output 一致。
-    """
-    if spec[0] == "pipe":
-        return _execute_py_pipe(exe, flags, tail, spec[1], timeout, max_output_chars, cwd=cwd)
-
-    rc, out, err, status = _execute_py_direct(exe, flags, tail, timeout, max_output_chars, cwd=cwd)
-    if status != "ok" or spec[0] == "discard":
-        # 中断/超时不写文件；>nul 直接丢弃 stdout（stderr 仍展示）
-        return rc, "", err, status
-
-    mode, target = spec
-    # 相对重定向路径按段工作目录解析（`cd X && python -c "..." > out.txt`
-    # 的 out.txt 应落在 X 下，与 cmd 语义一致；此前落在 agent 进程 cwd，
-    # 返回 [exit code: 0] 静默成功、AI 反复重试）
-    if not os.path.isabs(target):
-        target = os.path.join(cwd or os.getcwd(), target)
-    try:
-        with open(target, mode + "b") as f:
-            # PYTHONIOENCODING=utf-8 保证子进程输出UTF-8；\r\n 原样保留（与cmd一致）
-            f.write(out.encode("utf-8"))
-    except OSError as e:
-        return (1, "", f"写入文件失败: {e}", "ok")
-    return rc, "", err, status
-
-
-def _execute_py_pipe(exe: str, flags: str, tail: str, pipe_cmd: str,
-                     timeout: int, max_output_chars: int, cwd: str = ""):
-    """直执行 python -c，stdout 经 cmd 管道命令过滤后合并展示。
-
-    先直执行 python（超时/ESC语义不变）；成功后把 stdout 字节喂给管道命令，
-    剩余时间预算内收集。python 的 stderr 与管道 stderr 合并展示。
-    """
-    start = time.time()
-    rc_py, out_py, err_py, status_py = _execute_py_direct(
-        exe, flags, tail, timeout, max_output_chars, cwd=cwd
-    )
-    elapsed = time.time() - start
-    if status_py != "ok":
-        return rc_py, out_py, err_py, status_py  # 中断/超时跳过管道阶段
-
-    remaining = max(0.1, timeout - elapsed)
-    try:
-        proc = subprocess.Popen(
-            pipe_cmd,
-            shell=True,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            # 管道命令按段工作目录执行（与 python 段一致；cd 后的相对路径有效）
-            cwd=cwd or os.getcwd(),
-            creationflags=BashRuntime.WIN_NO_WINDOW,
-            env=BashRuntime.utf8_env,
-        )
-    except (OSError, ValueError) as e:
-        return (1, out_py, f"{err_py}\n[管道启动失败: {e}]".strip(), "ok")
-
-    def _feed():
-        # 管道命令可能提前退出不读stdin → BrokenPipeError 忽略
-        try:
-            proc.stdin.write(out_py.encode("utf-8"))
-        except (BrokenPipeError, OSError):
-            pass
-        finally:
-            try:
-                proc.stdin.close()
-            except Exception:
-                pass
-
-    threading.Thread(target=_feed, daemon=True).start()
-    rc, out, err, status = _collect_proc_output(proc, remaining, max_output_chars)
-    errs = [e for e in (err_py.strip(), err.strip()) if e]
-    return rc, out, "\n".join(errs), status
-
-
-def _execute_segments(segments: list, timeout: int,
-                      max_output_chars: int, _tool_context) -> str:
-    """逐段执行 &&/|| 分割的命令，短路段跳过。
-
-    虽然 cmd /c 本身支持 &&，但 Python 端拆分为逐段执行以获得：
-    1. 每段独立的超时控制（超时时强杀整棵进程树）
-    2. ESC 可在段内/段间打断
-    3. cd 命令作用于本次调用内的局部工作目录（不修改 agent 进程 cwd）
-    """
-    BashRuntime.interrupted = False  # 入口清零：上轮残留的中断标志不污染本轮
-    all_parts = []
-    prev_rc = 0
-    remaining_timeout = timeout
-    was_interrupted = False
-    local_cwd = os.getcwd()
-
-    for i, (op, seg) in enumerate(segments):
-        # 短路求值
-        if op == "&&" and prev_rc != 0:
-            all_parts.append(f"[跳过: 前一命令失败(退出码{prev_rc})] {seg}")
-            continue
-        if op == "||" and prev_rc == 0:
-            all_parts.append(f"[跳过: 前一命令成功] {seg}")
-            continue
-
-        # cd 段：作用于本次调用内的局部工作目录（不修改 agent 进程 cwd）
-        if _is_cd_command(seg):
-            path = _extract_cd_path(seg)
-            if path is None:
-                all_parts.append(local_cwd)  # 无参数cd：显示当前（局部）目录
-                prev_rc = 0
-            else:
-                target = path if os.path.isabs(path) else os.path.normpath(os.path.join(local_cwd, path))
-                try:
-                    os.stat(target)
-                except OSError as e:
-                    all_parts.append(f"cd: {e}")
-                    prev_rc = 1
-                else:
-                    local_cwd = target
-                    prev_rc = 0
-            continue
-
-        # python -c 载荷绕过cmd直执行：换行/%/&/|等不再被cmd吞掉
-        # 尾随AI高频后缀（2>&1、|管道、>重定向）已剥离，一并直执行
-        py = _try_extract_py_code(seg)
-        if py is not None:
-            exe, flags, code_tail, spec = py
-            seg_budget = remaining_timeout
-            seg_start = time.time()
-            if spec is None:
-                rc, out, err, status = _execute_py_direct(
-                    exe, flags, code_tail, seg_budget, max_output_chars, cwd=local_cwd
-                )
-            else:
-                rc, out, err, status = _execute_py_suffixed(
-                    exe, flags, code_tail, spec, seg_budget, max_output_chars, cwd=local_cwd
-                )
-            seg_elapsed = time.time() - seg_start
-            remaining_timeout = max(0, remaining_timeout - seg_elapsed)
-
-            if status == "interrupt":
-                was_interrupted = True
-                break
-            if status == "timeout":
-                parts = [tag_error(f"[超时: 命令执行超过{max(seg_elapsed, 1.0):.1f}秒，已终止]")]
-                if out.strip():
-                    parts.append(out.strip())
-                if err.strip():
-                    parts.append(f"[stderr]\n{err.strip()}")
-                all_parts.append("\n".join(parts))
-                prev_rc = -1
-                break
-            # 逐段标注：成功段不输出[exit code: 0]，失败段保留各自退出码；
-            # 本次调用的总退出码在全部段结束后于末尾统一输出（单段路径的总码
-            # 在首行，属历史格式，位置差异为已知记录项）
-            parts = []
-            if rc != 0:
-                parts.append(rc_line(rc))
-            if out.strip():
-                parts.append(out.strip())
-            if err.strip():
-                parts.append(f"[stderr]\n{err.strip()}")
-            if parts:
-                all_parts.append("\n".join(parts))
-            prev_rc = rc
-            continue
-
-        # 执行单段（Popen + 进程树杀，与 _execute_win32 行为统一）
-        seg_budget = remaining_timeout
-        seg_start = time.time()
-        try:
-            proc = subprocess.Popen(
-                seg,
-                shell=True,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                cwd=local_cwd,
-                # 共用路径：Unix 用 start_new_session，Windows 忽略之，改用独立
-                # 无窗口控制台（WIN_NO_WINDOW 在 Unix 恒为 0，不影响 Unix 路径）
-                start_new_session=True,
-                creationflags=BashRuntime.WIN_NO_WINDOW,
-                env=BashRuntime.utf8_env,
-            )
-        except (OSError, ValueError) as e:
-            # ValueError: 段含NUL等非法字符时 Popen 拒绝启动
-            all_parts.append(error_line(f"段{i}启动失败: {e}"))
-            prev_rc = -1
-            break
-
-        with BashRuntime.active_proc_lock:
-            BashRuntime.active_proc = proc
-
-        try:
-            stdout_chunks = []
-            stderr_chunks = []
-
-            def _reader(stream, chunks):
-                try:
-                    while True:
-                        data = stream.read(4096)
-                        if not data:
-                            break
-                        chunks.append(data)
-                except Exception:
-                    pass
-
-            t_out = threading.Thread(target=_reader, args=(proc.stdout, stdout_chunks), daemon=True)
-            t_err = threading.Thread(target=_reader, args=(proc.stderr, stderr_chunks), daemon=True)
-            for t in (t_out, t_err):
-                t.start()
-
-            deadline = time.time() + seg_budget
-            timed_out = False
-
-            while proc.poll() is None:
-                if time.time() >= deadline:
-                    timed_out = True
-                    break
-                if BashRuntime.interrupted:
-                    BashRuntime.interrupted = False
-                    was_interrupted = True
-                    break
-                time.sleep(0.05)
-
-            seg_elapsed = time.time() - seg_start
-            remaining_timeout = max(0, remaining_timeout - seg_elapsed)
-
-            # 先杀进程树再收尾输出（与 _execute_win32 一致）
-            if was_interrupted or timed_out:
-                _kill_proc_tree(proc)
-                proc.wait(timeout=5)
-
-            _drain_readers(t_out, t_err)
-
-            if was_interrupted:
-                break
-
-            if timed_out:
-                out = _decode_output(b"".join(stdout_chunks))
-                err = _decode_output(b"".join(stderr_chunks))
-                parts = [tag_error(f"[超时: 命令执行超过{max(seg_elapsed, 1.0):.1f}秒，已终止]")]
-                if out.strip():
-                    parts.append(out.strip())
-                if err.strip():
-                    parts.append(f"[stderr]\n{err.strip()}")
-                all_parts.append("\n".join(parts))
-                prev_rc = -1
-                break
-
-            out = _decode_output(b"".join(stdout_chunks))
-            err = _decode_output(b"".join(stderr_chunks))
-            # 成功的段不逐段输出[exit code: 0]（AI视角是纯噪音），
-            # 失败段保留各自的退出码标注便于定位；总退出码统一在末尾输出
-            parts = []
-            if proc.returncode != 0:
-                parts.append(rc_line(proc.returncode))
-            if out.strip():
-                parts.append(out.strip())
-            if err.strip():
-                parts.append(f"[stderr]\n{err.strip()}")
-            if parts:
-                all_parts.append(_with_multiline_hint("\n".join(parts), seg))
-            prev_rc = proc.returncode
-        finally:
-            with BashRuntime.active_proc_lock:
-                BashRuntime.active_proc = None
-
-    if was_interrupted:
-        all_parts.append("[用户中断]")
-
-    # set/export 段提示已删除：description 已写明「每次调用都是新进程，
-    # set/export 不作用于后续调用」，而这条提示不带任何本次调用的特有信息
-    # （哪个变量、哪个值都不体现），属结构 9 的「用法该在 description」。
-
-    # 段内含 cd 的命令有独立 cwd，需要单独提示：这条虽然在 description 里
-    # 有对应说明，但它触发时意味着「本次调用的这条命令实际在另一个目录跑了」——
-    # 与「多段命令整体」这一事实绑定，删掉 AI 会以为所有段都在同一目录。
-    if any((not _is_cd_command(seg))
-           and re.search(r"(?i)(?:^|[&|;(]\s*)cd(\s|$)", seg)
-           for _op, seg in segments[:-1]):
-        all_parts.append(
-            "[提示: 段内含 cd 的命令在独立子进程内执行，cd 不作用于后续段]")
-
-    # 不再追加末尾总退出码：每个失败段已在段内标注自己的码，末尾再写一次
-    # 只有在「最后一段失败」时才会出现，而那正是与段内标注完全相同的一行
-    # （实测 `echo a && exit /b 5` 会输出两个 [exit code: 5]）。最后一段成功
-    # 时 prev_rc=0，按「0 不输出」的规则本来也不该写。
-
-    return _truncate_output("\n".join(all_parts), max_output_chars)

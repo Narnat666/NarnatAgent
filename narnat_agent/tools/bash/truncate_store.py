@@ -155,3 +155,68 @@ def store_output(text: str) -> str:
         return path
     except (OSError, ValueError):
         return ""
+
+
+class StreamWriter:
+    """流式落盘句柄：边收边写（供 Terminal 这类溢出即丢弃中段的场景）。
+
+    与 store_output 的差别是**不能等渲染时再落盘**——中段在溢出当时就被丢掉，
+    那时已经拿不到全文。所以调用方在「即将丢第一块」时开本句柄、把已收数据
+    一次性写入，之后每块追加。path 为空串表示落盘失败或未启用（调用方退回原
+    提示文案，绝不因写日志失败影响命令返回）。
+    """
+
+    def __init__(self):
+        self.path = ""
+        self._fh = None
+        self._written = 0
+        self._capped = False  # 超单文件上限：停写（已写内容保留）
+
+    def write(self, data: bytes) -> None:
+        if self._fh is None or self._capped or not data:
+            return
+        if self._written + len(data) > MAX_STORE_BYTES:
+            self._capped = True
+            return
+        try:
+            self._fh.write(data)
+            self._written += len(data)
+        except OSError:
+            self._abort()
+
+    def close(self) -> None:
+        if self._fh is None:
+            return
+        try:
+            self._fh.close()
+        except OSError:
+            pass
+        self._fh = None
+        if self.path:
+            _rotate_dir(os.path.dirname(self.path))
+
+    def _abort(self) -> None:
+        """写失败：关句柄、清 path（调用方据此退回原提示）。"""
+        try:
+            self._fh.close()
+        except OSError:
+            pass
+        self._fh = None
+        self.path = ""
+
+
+def open_stream() -> StreamWriter:
+    """打开一个流式落盘句柄（目录隔离/清扫/旋转与 store_output 同源）。
+
+    落盘失败返回 path 为空串的句柄——调用方只需判空。
+    """
+    writer = StreamWriter()
+    try:
+        d = _root_dir()
+        path = os.path.join(d, f"trunc_{time.strftime('%H%M%S')}_{next(_seq)}.log")
+        writer._fh = open(path, "wb")
+        writer.path = path
+    except (OSError, ValueError):
+        writer._fh = None
+        writer.path = ""
+    return writer

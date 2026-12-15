@@ -16,6 +16,7 @@ from typing import Optional
 import paramiko
 
 from ..exec_signal import error_line, rc_line
+from ..bash import truncate_store
 
 
 class _StreamBuffer:
@@ -23,6 +24,10 @@ class _StreamBuffer:
 
     大输出（递归列目录、日志刷屏）若无上限会撑爆内存；保留首尾已足以判断命令
     行为，缺口由渲染时的中段截断提示说明（上限语义见设计文档 §3.2）。
+
+    溢出那一刻起把**完整**输出流式落盘（truncate_store.open_stream）：此刻内存
+    里的首段+尾段恰好覆盖已读的全部字节，先整段写入，之后每块追加，因此落盘
+    文件与命令真实输出逐字节一致，AI 可用 Read/Grep 读回被丢弃的中段。
     """
 
     def __init__(self, head_limit: int, tail_limit: int):
@@ -31,20 +36,49 @@ class _StreamBuffer:
         self._head = bytearray()
         self._tail = b""
         self.total = 0  # 累计读到的字节数（含被丢弃的中段）
+        self._spill = None  # 溢出一刻打开的流式落盘句柄（见 truncate_store）
 
     def add(self, data: bytes) -> None:
         self.total += len(data)
+        if self._spill is not None:
+            self._spill.write(data)
         if len(self._head) < self._head_limit:
             room = self._head_limit - len(self._head)
             self._head += data[:room]
             data = data[room:]
-        if data and self._tail_limit > 0:
-            self._tail = (self._tail + data)[-self._tail_limit:]
+        if not data:
+            return
+        if self._tail_limit > 0:
+            merged = self._tail + data
+            # 溢出一刻（第一次将丢弃字节）开落盘句柄：head+merged 即已读的全部
+            if self._spill is None and len(merged) > self._tail_limit:
+                self._start_spill(bytes(self._head) + merged)
+            self._tail = merged[-self._tail_limit:]
+        else:
+            # tail_limit==0：data 全丢，立刻落盘保住全文
+            if self._spill is None:
+                self._start_spill(bytes(self._head) + data)
+
+    def _start_spill(self, blob: bytes) -> None:
+        writer = truncate_store.open_stream()
+        if writer.path:
+            writer.write(blob)
+        self._spill = writer
 
     @property
     def truncated(self) -> bool:
         """有中段被丢弃（保留的首尾不足以覆盖全部读到的数据）"""
         return self.total > len(self._head) + len(self._tail)
+
+    @property
+    def spill_path(self) -> str:
+        """完整输出的落盘路径（空串=未溢出或落盘失败）"""
+        return self._spill.path if self._spill is not None else ""
+
+    def close(self) -> None:
+        """关闭落盘句柄（任何路径都要调用；无溢出的缓冲是空操作）"""
+        if self._spill is not None:
+            self._spill.close()
 
     def head(self) -> bytes:
         return bytes(self._head)
@@ -298,10 +332,12 @@ class SSHSession:
         # 单位分开表述：总量是字节（收到的原始字节），保留量是解码后字符，
         # 两者不可相加（多字节字符使字节数 ≠ 字符数）。用「+」连接会被误读为
         # 可加关系，改成逗号分隔并明确「中段已丢弃」。
+        spill = buf.spill_path
+        tip = f"完整输出: {spill}" if spill else "完整输出未能落盘"
         return (
             head_text
             + f"\n...[中间截断: 原输出{buf.total}字节，中段已丢弃。"
-              f"已保留首{len(head_text)}字符、尾{len(tail_text)}字符]\n"
+              f"已保留首{len(head_text)}字符、尾{len(tail_text)}字符。{tip}]\n"
             + tail_text
         )
 
@@ -431,6 +467,9 @@ class SSHSession:
                         chan.close()
                     except Exception:
                         pass
+                # 落盘句柄随读循环收尾关闭（path 保留，渲染提示仍可取到）
+                out_buf.close()
+                err_buf.close()
 
             text = self._render_all(out_buf, err_buf)
             # 退出码 0 不输出：无退出码行即成功（与 Shell 口径一致）

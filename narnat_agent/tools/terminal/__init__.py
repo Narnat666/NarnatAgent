@@ -186,6 +186,13 @@ def execute(
         exec_timeout = 120 if timeout is None else timeout
         if _tool_context and _tool_context.max_timeout_seconds > 0:
             exec_timeout = min(exec_timeout, _tool_context.max_timeout_seconds)
+        # 与 Shell 同款收口：registry 层的全局硬截断对超限结果做首尾拼接（不落盘），
+        # 若本层截断产物（正文 + "完整输出: <落盘路径>"）总长仍超全局上限，位于
+        # 中段的落盘路径会被二次截断吞掉，AI 拿不到路径。此处按全局上限收口并
+        # 预留提示行空间，产出整体不超上限。
+        if _tool_context and _tool_context.max_tool_output_chars > 0:
+            max_output_chars = min(max_output_chars,
+                                   max(300, _tool_context.max_tool_output_chars - 500))
         return _exec(session_id, host, command, exec_timeout, max_output_chars, _tool_context)
     elif action == "status":
         return _status()

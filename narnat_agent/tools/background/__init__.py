@@ -342,7 +342,7 @@ def _fmt_dur(sec: float) -> str:
 # 提交
 # ═══════════════════════════════════════════════════════════════
 
-def submit(command: str) -> str:
+def submit(command: str, cwd: str = None) -> str:
     """提交后台任务：分配可复用槽位，立即返回 bgN + 结果路径。
 
     槽位语义（对齐用户决策）：终态(done/failed/cancelled)槽位即释放；
@@ -401,31 +401,21 @@ def submit(command: str) -> str:
         return error_line(f"无法写入结果文件: {e}")
 
     try:
-        if sys.platform == "win32":
-            proc = subprocess.Popen(
-                slot.command,
-                shell=True,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                cwd=os.getcwd(),
-                # 独立（无窗口）控制台：后台命令的 chcp/cls 等直写不再清用户终端屏幕
-                creationflags=BashRuntime.WIN_NO_WINDOW,
-                env=BashRuntime.utf8_env,
-            )
-        else:
-            sh = shutil.which("bash") or shutil.which("sh")
-            if sh is None:
-                raise OSError("未找到 bash/sh")
-            proc = subprocess.Popen(
-                [sh, "-c", slot.command],
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                cwd=os.getcwd(),
-                start_new_session=True,
-                env=BashRuntime.utf8_env,
-            )
+        from ..bash import _shell_argv, _shell_missing_message
+        argv = _shell_argv(slot.command)
+        if argv is None:
+            raise OSError(_shell_missing_message())
+        proc = subprocess.Popen(
+            argv,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            cwd=cwd or os.getcwd(),
+            # 独立（无窗口）控制台：后台命令的 chcp/cls 等直写不再清用户终端屏幕
+            creationflags=BashRuntime.WIN_NO_WINDOW,
+            start_new_session=(sys.platform != "win32"),
+            env=BashRuntime.utf8_env,
+        )
     except (OSError, ValueError) as e:
         with _lock:
             slot.status = ""
@@ -972,7 +962,7 @@ def shutdown_cleanup(grace: float = SHUTDOWN_GRACE) -> int:
 # Shell 工具的 bg 参数分发入口（bash.execute 转发调用）
 # ═══════════════════════════════════════════════════════════════
 
-def bg_execute(command, timeout, background, bg, task_id, tool_context) -> str:
+def bg_execute(command, timeout, background, bg, task_id, tool_context, workdir=None) -> str:
     """bg 参数操作分发。
 
     Args:
@@ -982,12 +972,25 @@ def bg_execute(command, timeout, background, bg, task_id, tool_context) -> str:
         bg: status / wait / cancel
         task_id: bg=cancel 时的任务编号
         tool_context: 工具上下文（wait 超时上限 clamp 用）
+        workdir: 后台命令的工作目录（省略=当前目录）
     """
     op = (bg or "").strip().lower()
     if background:
         if not command:
             return error_line("background=true 提交后台任务需提供 command")
-        return submit(command)
+        cwd = None
+        if workdir is not None and str(workdir).strip():
+            try:
+                path = os.path.expanduser(str(workdir).strip().strip('"'))
+                if not os.path.isabs(path):
+                    path = os.path.join(os.getcwd(), path)
+                path = os.path.normpath(path)
+                if not os.path.isdir(path):
+                    return error_line(f"workdir不存在或不是目录: {workdir}")
+                cwd = path
+            except (OSError, ValueError):
+                return error_line(f"workdir不存在或不是目录: {workdir}")
+        return submit(command, cwd)
     if op == "status":
         return snapshot()
     if op == "wait":
